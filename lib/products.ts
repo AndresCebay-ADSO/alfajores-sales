@@ -29,7 +29,6 @@ export const PRODUCTS: ProductItem[] = [
     image: '/images/alfajor-dulce-leche-gemini.jpeg',
     images: [
       '/images/alfajor-dulce-leche-gemini.jpeg',
-      '/images/alfajor-dulce-leche-diletoo.jpg',
     ],
     imageFit: 'cover',
     price: 3500,
@@ -47,7 +46,6 @@ export const PRODUCTS: ProductItem[] = [
     image: '/images/alfajor-maracuya-gemini.jpeg',
     images: [
       '/images/alfajor-maracuya-gemini.jpeg',
-      '/images/alfajor-maracuya-diletoo.jpg',
     ],
     imageFit: 'cover',
     price: 3500,
@@ -65,7 +63,6 @@ export const PRODUCTS: ProductItem[] = [
     image: '/images/alfajor-red-velvet-gemini.jpeg',
     images: [
       '/images/alfajor-red-velvet-gemini.jpeg',
-      '/images/alfajor-red-velvet-diletoo.jpg',
     ],
     imageFit: 'cover',
     price: 3500,
