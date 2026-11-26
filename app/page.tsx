@@ -1,22 +1,31 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { PRODUCTS, CATEGORIES, ProductItem } from '@/lib/products';
+import { 
+  PRODUCTS, 
+  CATEGORIES, 
+  COSTO_CAJA_TOTAL, 
+  UNIDADES_TOTALES_CAJA, 
+  ProductItem 
+} from '@/lib/products';
 
-const STORAGE_KEY_BOUGHT = 'personal_sales_bought_ids_v1';
-const STORAGE_KEY_DISCARDED = 'personal_sales_discarded_ids_v1';
+type PaymentMethod = 'efectivo' | 'nequi' | 'consumido';
+type MainTab = 'vitrina' | 'caja' | 'historial';
 
-type TabStatus = 'pending' | 'bought' | 'discarded';
-
-interface LastAction {
+interface Transaction {
   id: string;
-  prevBought: boolean;
-  prevDiscarded: boolean;
-  name: string;
+  productId: string;
+  productName: string;
+  amount: number;
+  method: PaymentMethod;
+  timestamp: number;
 }
 
+const STORAGE_KEY_STOCK = 'diletoo_stock_v2';
+const STORAGE_KEY_TRANSACTIONS = 'diletoo_transactions_v2';
+
 function formatCOP(value?: number): string {
-  if (!value || isNaN(value)) return '';
+  if (value === undefined || value === null || isNaN(value)) return '$0';
   return new Intl.NumberFormat('es-CO', {
     style: 'currency',
     currency: 'COP',
@@ -24,43 +33,24 @@ function formatCOP(value?: number): string {
   }).format(value);
 }
 
-function normalizeText(str: string): string {
-  return (str || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
-
-function matchesSearch(item: ProductItem, query: string): boolean {
-  if (!query.trim()) return true;
-  const terms = normalizeText(query).split(/\s+/).filter(Boolean);
-  const haystack = normalizeText(
-    [
-      item.name,
-      item.category,
-      item.spec,
-      item.colorway,
-      item.storeHint,
-      item.notes,
-      ...(item.tags || []),
-    ].join(' ')
-  );
-  return terms.every((t) => haystack.includes(t));
-}
-
 function formatCategoryName(str: string): string {
   if (!str) return '';
   return str.charAt(0).toUpperCase() + str.slice(1).toLowerCase();
 }
 
-export default function ReplicatedPersonalSalesPage() {
+export default function DiletooSalesPage() {
   const [mounted, setMounted] = useState(false);
-  const [currentStatusTab, setCurrentStatusTab] = useState<TabStatus>('pending');
+  const [currentTab, setCurrentTab] = useState<MainTab>('vitrina');
   const [currentCategory, setCurrentCategory] = useState<string>('Todos');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const [boughtIds, setBoughtIds] = useState<Set<string>>(new Set());
-  const [discardedIds, setDiscardedIds] = useState<Set<string>>(new Set());
+  // Stock inicial de 10 unidades para cada sabor (30 en total)
+  const [stock, setStock] = useState<Record<string, number>>(() => {
+    return PRODUCTS.reduce((acc, p) => ({ ...acc, [p.id]: p.stockInitial }), {});
+  });
+
+  // Historial de transacciones (Ventas en efectivo, Nequi o consumidos)
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
 
   // Modal de detalle
   const [activeModalProduct, setActiveModalProduct] = useState<ProductItem | null>(null);
@@ -68,101 +58,96 @@ export default function ReplicatedPersonalSalesPage() {
 
   // Toast para deshacer
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [lastAction, setLastAction] = useState<LastAction | null>(null);
+  const [lastTxId, setLastTxId] = useState<string | null>(null);
   const toastTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // Carga de LocalStorage
   useEffect(() => {
     setMounted(true);
     try {
-      const rawBought = localStorage.getItem(STORAGE_KEY_BOUGHT);
-      if (rawBought) setBoughtIds(new Set(JSON.parse(rawBought)));
-
-      const rawDiscarded = localStorage.getItem(STORAGE_KEY_DISCARDED);
-      if (rawDiscarded) setDiscardedIds(new Set(JSON.parse(rawDiscarded)));
+      const savedStock = localStorage.getItem(STORAGE_KEY_STOCK);
+      const savedTx = localStorage.getItem(STORAGE_KEY_TRANSACTIONS);
+      if (savedStock) setStock(JSON.parse(savedStock));
+      if (savedTx) setTransactions(JSON.parse(savedTx));
     } catch (e) {
-      console.error(e);
+      console.error("Error al cargar localStorage:", e);
     }
   }, []);
 
-  // Guardado en LocalStorage
+  // Guardado automático en LocalStorage
   useEffect(() => {
     if (mounted) {
       try {
-        localStorage.setItem(STORAGE_KEY_BOUGHT, JSON.stringify([...boughtIds]));
-        localStorage.setItem(STORAGE_KEY_DISCARDED, JSON.stringify([...discardedIds]));
+        localStorage.setItem(STORAGE_KEY_STOCK, JSON.stringify(stock));
+        localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions));
       } catch (e) {
-        console.error(e);
+        console.error("Error al guardar localStorage:", e);
       }
     }
-  }, [boughtIds, discardedIds, mounted]);
+  }, [stock, transactions, mounted]);
 
-  // Pools de productos
-  const pendingProducts = useMemo(() => {
-    return PRODUCTS.filter((p) => !boughtIds.has(p.id) && !discardedIds.has(p.id));
-  }, [boughtIds, discardedIds]);
+  // Cálculos contables exactos
+  const totalEfectivo = useMemo(() => {
+    return transactions
+      .filter((t) => t.method === 'efectivo')
+      .reduce((sum, t) => sum + t.amount, 0);
+  }, [transactions]);
 
-  const boughtProducts = useMemo(() => {
-    return PRODUCTS.filter((p) => boughtIds.has(p.id));
-  }, [boughtIds]);
+  const totalNequi = useMemo(() => {
+    return transactions
+      .filter((t) => t.method === 'nequi')
+      .reduce((sum, t) => sum + t.amount, 0);
+  }, [transactions]);
 
-  const discardedProducts = useMemo(() => {
-    return PRODUCTS.filter((p) => discardedIds.has(p.id));
-  }, [discardedIds]);
+  const totalRecaudado = totalEfectivo + totalNequi;
 
-  const basePool = useMemo(() => {
-    if (currentStatusTab === 'pending') return pendingProducts;
-    if (currentStatusTab === 'bought') return boughtProducts;
-    return discardedProducts;
-  }, [currentStatusTab, pendingProducts, boughtProducts, discardedProducts]);
+  const unidadesVendidas = useMemo(() => {
+    return transactions.filter((t) => t.method !== 'consumido').length;
+  }, [transactions]);
 
-  const visibleProducts = useMemo(() => {
-    return basePool.filter((item) => {
-      const matchesCat =
-        currentCategory === 'Todos' ||
-        item.category.toLowerCase() === currentCategory.toLowerCase();
-      return matchesCat && matchesSearch(item, searchQuery);
-    });
-  }, [basePool, currentCategory, searchQuery]);
+  const unidadesConsumidas = useMemo(() => {
+    return transactions.filter((t) => t.method === 'consumido').length;
+  }, [transactions]);
 
-  // Cambiar estado de un producto (Chulear / Descartar / Restaurar)
-  const setProductState = (productId: string, targetState: 'pending' | 'bought' | 'discarded') => {
-    const product = PRODUCTS.find((p) => p.id === productId);
-    if (!product) return;
+  const totalStockDisponible = useMemo(() => {
+    return Object.values(stock).reduce((sum, val) => sum + val, 0);
+  }, [stock]);
 
-    const prevBought = boughtIds.has(productId);
-    const prevDiscarded = discardedIds.has(productId);
-
-    setLastAction({
-      id: productId,
-      prevBought,
-      prevDiscarded,
-      name: product.name,
-    });
-
-    setBoughtIds((prev) => {
-      const next = new Set(prev);
-      next.delete(productId);
-      if (targetState === 'bought') next.add(productId);
-      return next;
-    });
-
-    setDiscardedIds((prev) => {
-      const next = new Set(prev);
-      next.delete(productId);
-      if (targetState === 'discarded') next.add(productId);
-      return next;
-    });
-
-    if (targetState === 'bought') {
-      triggerToast(`Comprado: ${product.name}`);
-    } else if (targetState === 'discarded') {
-      triggerToast(`Descartado: ${product.name}`);
-    } else {
-      setToastMsg(null);
+  // Registrar transacción (Efectivo, Nequi o Consumo)
+  const handleRegister = (product: ProductItem, method: PaymentMethod) => {
+    const available = stock[product.id] ?? 0;
+    if (available <= 0) {
+      alert(`¡El sabor ${product.name} ya se agotó!`);
+      return;
     }
 
-    if (activeModalProduct?.id === productId) {
+    const amount = method === 'consumido' ? 0 : product.price;
+
+    const newTx: Transaction = {
+      id: crypto.randomUUID(),
+      productId: product.id,
+      productName: product.name,
+      amount,
+      method,
+      timestamp: Date.now(),
+    };
+
+    // Descuenta 1 unidad del stock
+    setStock((prev) => ({
+      ...prev,
+      [product.id]: prev[product.id] - 1,
+    }));
+
+    setTransactions((prev) => [...prev, newTx]);
+    setLastTxId(newTx.id);
+
+    // Mensaje del Toast
+    const methodLabel = 
+      method === 'efectivo' ? 'en Efectivo' : 
+      method === 'nequi' ? 'por Nequi' : 'como Consumido ($0)';
+    triggerToast(`${product.name} registrado ${methodLabel}`);
+
+    if (activeModalProduct) {
       setActiveModalProduct(null);
     }
   };
@@ -172,49 +157,70 @@ export default function ReplicatedPersonalSalesPage() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       setToastMsg(null);
-    }, 4000);
+    }, 4500);
   };
 
-  const handleUndo = () => {
-    if (!lastAction) return;
-    const { id, prevBought, prevDiscarded } = lastAction;
+  // Deshacer última transacción
+  const handleUndo = (txIdToUndo?: string) => {
+    const idToRevert = txIdToUndo || lastTxId;
+    if (!idToRevert) return;
 
-    setBoughtIds((prev) => {
-      const next = new Set(prev);
-      if (prevBought) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+    const tx = transactions.find((t) => t.id === idToRevert);
+    if (!tx) return;
 
-    setDiscardedIds((prev) => {
-      const next = new Set(prev);
-      if (prevDiscarded) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+    // Devuelve la unidad al stock
+    setStock((prev) => ({
+      ...prev,
+      [tx.productId]: (prev[tx.productId] || 0) + 1,
+    }));
 
+    // Elimina la transacción
+    setTransactions((prev) => prev.filter((t) => t.id !== idToRevert));
     setToastMsg(null);
-    setLastAction(null);
+    setLastTxId(null);
   };
 
-  const resetAllCurrentTab = () => {
-    if (currentStatusTab === 'bought') {
-      setBoughtIds(new Set());
-    } else if (currentStatusTab === 'discarded') {
-      setDiscardedIds(new Set());
+  // Reiniciar inventario inicial (30 alfajores)
+  const handleResetInitial = () => {
+    if (window.confirm("¿Segura de reiniciar la caja a 10 unidades de cada sabor y limpiar ventas?")) {
+      setStock(PRODUCTS.reduce((acc, p) => ({ ...acc, [p.id]: p.stockInitial }), {}));
+      setTransactions([]);
+      setToastMsg(null);
     }
   };
 
-  // Carrusel del modal
-  const modalGallery = useMemo(() => {
-    if (!activeModalProduct) return [];
-    return activeModalProduct.images && activeModalProduct.images.length > 0
-      ? activeModalProduct.images
-      : [activeModalProduct.image];
-  }, [activeModalProduct]);
+  // Generar reporte WhatsApp desglosado
+  const handleWhatsApp = () => {
+    const breakdownStock = PRODUCTS.map(
+      (p) => `• ${p.name}: quedan ${stock[p.id] ?? 0} de 10`
+    ).join('\n');
 
-  // Eliminamos el guard if (!mounted) return null para que renderice instantáneamente
+    const msg = `Hola Andrés! 🍪 Reporte de ventas Diletoo (Seriautos La 29):\n\n` +
+      `💵 Efectivo en cajón: ${formatCOP(totalEfectivo)} COP\n` +
+      `📱 Nequi recibido: ${formatCOP(totalNequi)} COP\n` +
+      `💰 Total recaudado: ${formatCOP(totalRecaudado)} COP\n` +
+      `📦 Unidades vendidas: ${unidadesVendidas} alfajores\n` +
+      `🍴 Consumo / degustación: ${unidadesConsumidas} alfajores\n\n` +
+      `Inventario en vitrina (${totalStockDisponible} de 30 disponibles):\n${breakdownStock}`;
 
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+  };
+
+  // Filtrado
+  const filteredProducts = useMemo(() => {
+    return PRODUCTS.filter((p) => {
+      const matchesCat =
+        currentCategory === 'Todos' ||
+        p.category.toLowerCase() === currentCategory.toLowerCase();
+      const cleanSearch = searchQuery.toLowerCase().trim();
+      const matchesSearch =
+        !cleanSearch ||
+        p.name.toLowerCase().includes(cleanSearch) ||
+        p.notes.toLowerCase().includes(cleanSearch) ||
+        p.tags.some((t) => t.includes(cleanSearch));
+      return matchesCat && matchesSearch;
+    });
+  }, [currentCategory, searchQuery]);
 
   return (
     <div className="minimal-page">
@@ -228,47 +234,51 @@ export default function ReplicatedPersonalSalesPage() {
               style={{ width: '28px', height: '28px', borderRadius: '999px', objectFit: 'cover', border: '1px solid var(--border)' }} 
             />
             <h1 className="page-title">Diletoo</h1>
-            <span className="subtle-count" id="items-counter">{basePool.length}</span>
+            <span className="subtle-count" id="items-counter">{totalStockDisponible} disponibles</span>
           </div>
 
-          <div className="top-controls">
-            {/* Selector discreto Pendientes / Listos / Descartados */}
+          <div className="top-controls flex items-center gap-2">
+            {/* Indicadores rápidos de caja separada */}
+            <div className="hidden sm:flex items-center gap-2 text-xs font-semibold mr-1">
+              <span className="px-2.5 py-1 bg-neutral-100 border border-neutral-200 rounded-full text-neutral-800" title="Dinero físico en cajón">
+                💵 {formatCOP(totalEfectivo)}
+              </span>
+              <span className="px-2.5 py-1 bg-purple-50 border border-purple-200 text-purple-900 rounded-full" title="Dinero digital en Nequi">
+                📱 {formatCOP(totalNequi)}
+              </span>
+            </div>
+
+            {/* Selector Segmentado: Vitrina / Caja / Historial */}
             <div className="segmented-switch" role="tablist">
               <button
                 type="button"
-                id="tab-pending"
-                onClick={() => setCurrentStatusTab('pending')}
-                className={`seg-btn ${currentStatusTab === 'pending' ? 'active' : ''}`}
+                onClick={() => setCurrentTab('vitrina')}
+                className={`seg-btn ${currentTab === 'vitrina' ? 'active' : ''}`}
                 role="tab"
-                aria-selected={currentStatusTab === 'pending'}
               >
-                Pendientes
+                Vitrina
               </button>
               <button
                 type="button"
-                id="tab-bought"
-                onClick={() => setCurrentStatusTab('bought')}
-                className={`seg-btn ${currentStatusTab === 'bought' ? 'active' : ''}`}
+                onClick={() => setCurrentTab('caja')}
+                className={`seg-btn ${currentTab === 'caja' ? 'active' : ''}`}
                 role="tab"
-                aria-selected={currentStatusTab === 'bought'}
               >
-                Listos {boughtProducts.length > 0 && <span id="bought-dot" class="seg-num">{boughtProducts.length}</span>}
+                Caja <span className="seg-num">{formatCOP(totalRecaudado)}</span>
               </button>
               <button
                 type="button"
-                id="tab-discarded"
-                onClick={() => setCurrentStatusTab('discarded')}
-                className={`seg-btn ${currentStatusTab === 'discarded' ? 'active' : ''}`}
+                onClick={() => setCurrentTab('historial')}
+                className={`seg-btn ${currentTab === 'historial' ? 'active' : ''}`}
                 role="tab"
-                aria-selected={currentStatusTab === 'discarded'}
               >
-                Descartados {discardedProducts.length > 0 && <span id="discarded-dot" class="seg-num">{discardedProducts.length}</span>}
+                Historial <span className="seg-num">{transactions.length}</span>
               </button>
             </div>
           </div>
         </div>
 
-        {/* BUSCADOR SUAVE Y CATEGORÍAS */}
+        {/* BUSCADOR Y PASTILLAS DE CATEGORÍA */}
         <div className="filter-bar">
           <div className="search-box">
             <svg className="search-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -281,13 +291,12 @@ export default function ReplicatedPersonalSalesPage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="minimal-search"
-              placeholder="Buscar..."
+              placeholder="Buscar sabor o ingrediente..."
               autoComplete="off"
             />
             {searchQuery && (
               <button 
                 type="button" 
-                id="clear-search-btn" 
                 onClick={() => setSearchQuery('')}
                 className="clear-btn" 
                 aria-label="Limpiar"
@@ -316,158 +325,293 @@ export default function ReplicatedPersonalSalesPage() {
         </div>
       </header>
 
-      {/* GALERÍA LIMPIA */}
+      {/* CONTENIDO PRINCIPAL */}
       <main className="content-area">
-        {currentStatusTab === 'bought' && boughtProducts.length > 0 && (
-          <div id="status-header-bar" className="bought-header-bar">
-            <span id="status-header-label">Productos que ya compraste</span>
-            <button type="button" onClick={resetAllCurrentTab} className="text-btn">
-              Desmarcar todos
-            </button>
-          </div>
-        )}
+        {/* PESTAÑA 1: VITRINA / VENTA RÁPIDA */}
+        {currentTab === 'vitrina' && (
+          <>
+            <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-neutral-200">
+              <div>
+                <p className="text-xs uppercase tracking-wider font-semibold text-neutral-400">
+                  Punto de Venta · Seriautos La 29
+                </p>
+                <p className="text-sm text-neutral-700 mt-0.5 font-medium">
+                  Toca el método de pago para registrar la venta o marca consumo
+                </p>
+              </div>
 
-        {currentStatusTab === 'discarded' && discardedProducts.length > 0 && (
-          <div id="status-header-bar" className="bought-header-bar">
-            <span id="status-header-label">Productos que descartaste al probarlos</span>
-            <button type="button" onClick={resetAllCurrentTab} className="text-btn">
-              Restaurar todos
-            </button>
-          </div>
-        )}
+              {/* Mini resumen en móvil */}
+              <div className="flex sm:hidden items-center gap-2 text-xs font-semibold">
+                <span className="px-2.5 py-1 bg-neutral-100 border border-neutral-200 rounded-md">
+                  💵 Cajón: {formatCOP(totalEfectivo)}
+                </span>
+                <span className="px-2.5 py-1 bg-purple-50 border border-purple-200 text-purple-900 rounded-md">
+                  📱 Nequi: {formatCOP(totalNequi)}
+                </span>
+              </div>
+            </div>
 
-        {visibleProducts.length > 0 ? (
-          <section id="product-grid" className="minimal-grid" aria-live="polite">
-            {visibleProducts.map((product) => {
-              const isBought = boughtIds.has(product.id);
-              const isDiscarded = discardedIds.has(product.id);
-              const priceFormatted = formatCOP(product.estimatedPrice);
-              const details = [product.spec, product.colorway].filter(Boolean).join(' · ');
-              const fitClass = product.imageFit === 'contain' ? 'fit-contain' : '';
-              const gallery = product.images && product.images.length > 0 ? product.images : [product.image];
-              const hasMultiple = gallery.length > 1;
+            {/* Grid Minimalista (1 col móvil, 2 col tablet, 3 col desktop) */}
+            <section id="product-grid" className="minimal-grid">
+              {filteredProducts.map((product) => {
+                const available = stock[product.id] ?? 0;
+                const isOut = available <= 0;
+                const gallery = product.images && product.images.length > 0 ? product.images : [product.image];
+                const hasMultiple = gallery.length > 1;
 
-              const circleClass = isBought
-                ? 'checked'
-                : isDiscarded
-                ? 'discarded-badge'
-                : '';
-
-              return (
-                <article 
-                  key={product.id}
-                  className={`item-card ${isBought ? 'is-bought' : ''} ${isDiscarded ? 'is-discarded' : ''}`}
-                  data-id={product.id}
-                >
-                  <div 
-                    className={`item-photo-wrap ${fitClass}`}
-                    onClick={() => {
-                      setActiveModalProduct(product);
-                      setActiveThumbIdx(0);
-                    }}
-                  >
-                    <div className="item-carousel" data-card-carousel>
-                      {gallery.map((src, idx) => (
-                        <div key={idx} className="item-slide">
-                          <img
-                            src={src}
-                            alt={`${product.name} - foto ${idx + 1}`}
-                            loading="lazy"
-                            className="item-photo"
-                          />
-                        </div>
-                      ))}
-                    </div>
-
-                    {hasMultiple && (
-                      <div className="card-dots" aria-hidden="true">
-                        {gallery.map((_, i) => (
-                          <span key={i} className={`card-dot ${i === 0 ? 'active' : ''}`}></span>
+                return (
+                  <article key={product.id} className="item-card">
+                    {/* Foto con click para modal */}
+                    <div 
+                      className="item-photo-wrap"
+                      onClick={() => {
+                        setActiveModalProduct(product);
+                        setActiveThumbIdx(0);
+                      }}
+                      title="Toca para ver fotos grandes y detalles"
+                    >
+                      <div className="item-carousel">
+                        {gallery.map((src, idx) => (
+                          <div key={idx} className="item-slide">
+                            <img
+                              src={src}
+                              alt={`${product.name} - foto ${idx + 1}`}
+                              loading="lazy"
+                              className="item-photo"
+                            />
+                          </div>
                         ))}
                       </div>
-                    )}
+
+                      {hasMultiple && (
+                        <div className="card-dots" aria-hidden="true">
+                          {gallery.map((_, i) => (
+                            <span key={i} className={`card-dot ${i === 0 ? 'active' : ''}`}></span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Badge en vivo de unidades restantes */}
+                      <span className={`stock-badge-live ${isOut ? 'text-red-700 border-red-200' : ''}`}>
+                        {isOut ? 'Agotado' : `Quedan ${available} de 10`}
+                      </span>
+                    </div>
+
+                    {/* Metadata del sabor */}
+                    <div 
+                      className="item-info"
+                      onClick={() => {
+                        setActiveModalProduct(product);
+                        setActiveThumbIdx(0);
+                      }}
+                    >
+                      <h2 className="item-name">{product.name}</h2>
+                      <p className="item-meta">{product.notes}</p>
+                      <p className="item-price">{formatCOP(product.price)} COP</p>
+                    </div>
+
+                    {/* Botones de acción directa para no cruzar cajas */}
+                    <div className="card-action-grid">
+                      <button
+                        type="button"
+                        disabled={isOut}
+                        onClick={() => handleRegister(product, 'efectivo')}
+                        className="btn-pay-cash"
+                        title="Cobrar en billetes/monedas físicos"
+                      >
+                        💵 Efectivo
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isOut}
+                        onClick={() => handleRegister(product, 'nequi')}
+                        className="btn-pay-nequi"
+                        title="Cobrar por transferencia a Nequi"
+                      >
+                        📱 Nequi
+                      </button>
+                    </div>
 
                     <button
                       type="button"
-                      className={`check-circle ${circleClass}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (isBought || isDiscarded) {
-                          setProductState(product.id, 'pending');
-                        } else {
-                          setProductState(product.id, 'bought');
-                        }
-                      }}
-                      aria-label={isBought || isDiscarded ? 'Devolver a pendientes' : 'Marcar como comprado'}
+                      disabled={isOut}
+                      onClick={() => handleRegister(product, 'consumido')}
+                      className="btn-consume-subtle"
+                      title="Registrar degustación o consumo propio ($0 en caja)"
                     >
-                      {isDiscarded ? (
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
-                          <line x1="18" y1="6" x2="6" y2="18"></line>
-                          <line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
-                      ) : (
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="20 6 9 17 4 12"></polyline>
-                        </svg>
-                      )}
+                      🍴 Consumido / Degustación ($0)
                     </button>
-                  </div>
+                  </article>
+                );
+              })}
+            </section>
+          </>
+        )}
 
-                  <div 
-                    className="item-info"
-                    onClick={() => {
-                      setActiveModalProduct(product);
-                      setActiveThumbIdx(0);
-                    }}
-                  >
-                    <h2 className="item-name">{product.name}</h2>
-                    {details && <p className="item-meta">{details}</p>}
-                    {priceFormatted && <p className="item-price">{priceFormatted}</p>}
-                  </div>
-                </article>
-              );
-            })}
-          </section>
-        ) : (
-          <section id="empty-state" className="minimal-empty">
-            <p className="empty-title">
-              {currentStatusTab === 'pending'
-                ? searchQuery.trim() ? 'Sin resultados' : 'Todo listo por aquí'
-                : currentStatusTab === 'bought'
-                ? 'Aún no has marcado compras'
-                : 'No tienes productos descartados'}
-            </p>
-            <p className="empty-sub">
-              {currentStatusTab === 'pending'
-                ? searchQuery.trim() ? 'Intenta buscar con otra palabra.' : 'No tienes productos pendientes en esta categoría.'
-                : currentStatusTab === 'bought'
-                ? 'Toca el círculo ✓ en cualquier producto cuando ya lo hayas comprado.'
-                : 'Si pruebas un perfume o zapato en el centro y no te convence, abre su detalle y dale a "Descartar".'}
-            </p>
-            {currentStatusTab !== 'pending' && (
-              <button 
-                type="button" 
-                onClick={() => setCurrentStatusTab('pending')}
-                className="pill-outline-btn"
+        {/* PESTAÑA 2: CUADRE DE CAJA & MÉTODOS */}
+        {currentTab === 'caja' && (
+          <section className="max-w-2xl mx-auto space-y-6">
+            <div>
+              <h2 className="text-xl font-bold text-neutral-900 tracking-tight">Cuadre de Cajas Separadas</h2>
+              <p className="text-xs text-neutral-500 mt-1">
+                Verifica lo que debes tener en el cajón físico y en tu celular sin cruzar cuentas.
+              </p>
+            </div>
+
+            {/* Strip de métricas de dinero */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white border border-neutral-200 rounded-xl p-4 shadow-sm">
+                <span className="text-[11px] uppercase tracking-wider font-bold text-neutral-500 block">
+                  💵 Efectivo en Cajón
+                </span>
+                <span className="text-2xl font-black text-neutral-900 mt-1 block">
+                  {formatCOP(totalEfectivo)}
+                </span>
+                <span className="text-[11px] text-neutral-400 mt-0.5 block">
+                  Billetes en físico en la oficina
+                </span>
+              </div>
+
+              <div className="bg-white border border-purple-200 bg-purple-50/20 rounded-xl p-4 shadow-sm">
+                <span className="text-[11px] uppercase tracking-wider font-bold text-purple-800 block">
+                  📱 Nequi Digital
+                </span>
+                <span className="text-2xl font-black text-purple-900 mt-1 block">
+                  {formatCOP(totalNequi)}
+                </span>
+                <span className="text-[11px] text-purple-600 mt-0.5 block">
+                  Transferencias en la app
+                </span>
+              </div>
+
+              <div className="bg-neutral-900 text-white rounded-xl p-4 shadow-sm">
+                <span className="text-[11px] uppercase tracking-wider font-bold text-neutral-400 block">
+                  💰 Total Ventas
+                </span>
+                <span className="text-2xl font-black text-white mt-1 block">
+                  {formatCOP(totalRecaudado)}
+                </span>
+                <span className="text-[11px] text-neutral-400 mt-0.5 block">
+                  {unidadesVendidas} alfajores vendidos
+                </span>
+              </div>
+            </div>
+
+            {/* Métricas de Inventario y Consumo */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-neutral-50 border border-neutral-200 rounded-xl p-4 text-xs">
+              <div>
+                <span className="text-neutral-500 block">Caja Original:</span>
+                <strong className="text-neutral-900 font-bold text-sm">30 unidades</strong>
+              </div>
+              <div>
+                <span className="text-neutral-500 block">Vendidos:</span>
+                <strong className="text-neutral-900 font-bold text-sm">{unidadesVendidas} unidades</strong>
+              </div>
+              <div>
+                <span className="text-neutral-500 block">Consumidos:</span>
+                <strong className="text-amber-800 font-bold text-sm">{unidadesConsumidas} unidades</strong>
+              </div>
+              <div>
+                <span className="text-neutral-500 block">Quedan en Vitrina:</span>
+                <strong className="text-neutral-900 font-bold text-sm">{totalStockDisponible} unidades</strong>
+              </div>
+            </div>
+
+            {/* Botones de acción */}
+            <div className="space-y-3 pt-2">
+              <button
+                type="button"
+                onClick={handleWhatsApp}
+                className="w-full h-12 bg-neutral-900 hover:bg-neutral-800 text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-sm transition-colors"
               >
-                Ver pendientes
+                📲 Enviar reporte completo a Andrés por WhatsApp
               </button>
+
+              <button
+                type="button"
+                onClick={handleResetInitial}
+                className="w-full h-9 border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-500 text-xs font-medium rounded-lg transition-colors"
+              >
+                Reiniciar caja a 10 unidades de cada sabor
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* PESTAÑA 3: HISTORIAL DE MOVIMIENTOS */}
+        {currentTab === 'historial' && (
+          <section className="max-w-2xl mx-auto space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-200">
+              <div>
+                <h2 className="text-lg font-bold text-neutral-900">Historial de Transacciones</h2>
+                <p className="text-xs text-neutral-500">Últimos movimientos registrados en el taller.</p>
+              </div>
+              <span className="text-xs font-semibold text-neutral-400">{transactions.length} registros</span>
+            </div>
+
+            {transactions.length === 0 ? (
+              <div className="text-center py-12 border border-dashed border-neutral-200 rounded-xl">
+                <p className="text-sm font-medium text-neutral-500">No hay ventas ni consumos registrados aún.</p>
+                <p className="text-xs text-neutral-400 mt-1">Registra tu primer movimiento desde la pestaña Vitrina.</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {transactions.slice().reverse().map((tx) => {
+                  const isConsumed = tx.method === 'consumido';
+                  const isCash = tx.method === 'efectivo';
+
+                  return (
+                    <div 
+                      key={tx.id} 
+                      className="bg-white border border-neutral-200 rounded-lg p-3 flex items-center justify-between text-xs shadow-xs"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${
+                          isConsumed ? 'bg-amber-100 text-amber-800' : isCash ? 'bg-neutral-100 text-neutral-900' : 'bg-purple-100 text-purple-900'
+                        }`}>
+                          {isConsumed ? '🍴' : isCash ? '💵' : '📱'}
+                        </span>
+                        <div>
+                          <strong className="font-semibold text-neutral-900 block text-sm">{tx.productName}</strong>
+                          <span className="text-[11px] text-neutral-400">
+                            {isConsumed ? 'Consumo / Degustación' : isCash ? 'Pago en Efectivo' : 'Pago por Nequi'} · {new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className={`font-bold text-sm ${isConsumed ? 'text-neutral-400' : 'text-neutral-900'}`}>
+                          {isConsumed ? '$0' : `+${formatCOP(tx.amount)}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleUndo(tx.id)}
+                          className="text-xs text-neutral-400 hover:text-red-600 underline font-medium"
+                          title="Anular y devolver 1 unidad al stock"
+                        >
+                          Anular
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </section>
         )}
       </main>
 
-      {/* AVISO DISCRETO PARA DESHACER */}
+      {/* TOAST DE CONFIRMACIÓN CON DESHACER */}
       {toastMsg && (
         <div id="undo-toast" className="minimal-toast" role="status">
           <span id="toast-msg">{toastMsg}</span>
-          <button type="button" onClick={handleUndo} className="toast-undo">
+          <button type="button" onClick={() => handleUndo()} className="toast-undo">
             Deshacer
           </button>
         </div>
       )}
 
-      {/* DETALLE DEL PRODUCTO (Hoja limpia al tocar un producto) */}
+      {/* MODAL / SHEET DE DETALLE DE PRODUCTO */}
       {activeModalProduct && (
         <div 
           id="detail-modal" 
@@ -489,9 +633,9 @@ export default function ReplicatedPersonalSalesPage() {
 
             <div className="sheet-media">
               <div className="sheet-carousel">
-                <div className={`sheet-slide ${activeModalProduct.imageFit === 'contain' ? 'fit-contain' : ''}`}>
+                <div className="sheet-slide">
                   <img 
-                    src={modalGallery[activeThumbIdx] || activeModalProduct.image} 
+                    src={activeModalProduct.images[activeThumbIdx] || activeModalProduct.image} 
                     alt={activeModalProduct.name} 
                   />
                 </div>
@@ -506,9 +650,9 @@ export default function ReplicatedPersonalSalesPage() {
               </button>
             </div>
 
-            {modalGallery.length > 1 && (
+            {activeModalProduct.images.length > 1 && (
               <div className="sheet-thumbs">
-                {modalGallery.map((src, idx) => (
+                {activeModalProduct.images.map((src, idx) => (
                   <button
                     key={idx}
                     type="button"
@@ -524,66 +668,61 @@ export default function ReplicatedPersonalSalesPage() {
             <div className="sheet-body">
               <div className="sheet-head">
                 <div>
-                  <p className="sheet-cat">{activeModalProduct.category}</p>
+                  <p className="sheet-cat">Diletoo Gourmet</p>
                   <h2 className="sheet-name">{activeModalProduct.name}</h2>
                 </div>
-                <p className="sheet-price">{formatCOP(activeModalProduct.estimatedPrice)}</p>
+                <p className="sheet-price">{formatCOP(activeModalProduct.price)} COP</p>
               </div>
 
               <div className="sheet-meta-list">
-                {activeModalProduct.spec && (
-                  <div className="meta-row">
-                    <span>Referencia / Detalle</span>
-                    <strong>{activeModalProduct.spec}</strong>
-                  </div>
-                )}
-                {activeModalProduct.colorway && (
-                  <div className="meta-row">
-                    <span>Notas / Color</span>
-                    <strong>{activeModalProduct.colorway}</strong>
-                  </div>
-                )}
-                {activeModalProduct.storeHint && (
-                  <div className="meta-row">
-                    <span>Dónde mirar</span>
-                    <strong>{activeModalProduct.storeHint}</strong>
-                  </div>
-                )}
+                <div className="meta-row">
+                  <span>Stock en taller</span>
+                  <strong>{stock[activeModalProduct.id] ?? 0} disponibles de 10</strong>
+                </div>
+                <div className="meta-row">
+                  <span>Presentación</span>
+                  <strong>{activeModalProduct.colorway}</strong>
+                </div>
+                <div className="meta-row">
+                  <span>Ubicación</span>
+                  <strong>{activeModalProduct.storeHint}</strong>
+                </div>
               </div>
 
-              {activeModalProduct.notes && (
-                <div className="sheet-note-box">
-                  <p>{activeModalProduct.notes}</p>
-                </div>
-              )}
+              <div className="sheet-note-box">
+                <p>{activeModalProduct.notes}</p>
+              </div>
 
-              {/* ACCIONES EN EL DETALLE */}
-              {boughtIds.has(activeModalProduct.id) || discardedIds.has(activeModalProduct.id) ? (
+              {/* Botones de acción dentro del modal */}
+              <div className="space-y-2 pt-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={(stock[activeModalProduct.id] ?? 0) <= 0}
+                    onClick={() => handleRegister(activeModalProduct, 'efectivo')}
+                    className="btn-pay-cash h-11 text-xs"
+                  >
+                    💵 Venta en Efectivo ($3.500)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={(stock[activeModalProduct.id] ?? 0) <= 0}
+                    onClick={() => handleRegister(activeModalProduct, 'nequi')}
+                    className="btn-pay-nequi h-11 text-xs"
+                  >
+                    📱 Venta por Nequi ($3.500)
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => setProductState(activeModalProduct.id, 'pending')}
-                  className="secondary-action-btn"
+                  disabled={(stock[activeModalProduct.id] ?? 0) <= 0}
+                  onClick={() => handleRegister(activeModalProduct, 'consumido')}
+                  className="btn-consume-subtle h-9 text-xs"
                 >
-                  ↩ Devolver a pendientes
+                  🍴 Registrar como Consumo / Degustación ($0)
                 </button>
-              ) : (
-                <div className="sheet-action-row">
-                  <button
-                    type="button"
-                    onClick={() => setProductState(activeModalProduct.id, 'discarded')}
-                    className="discard-action-btn"
-                  >
-                    ✕ Descartar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProductState(activeModalProduct.id, 'bought')}
-                    className="primary-action-btn"
-                  >
-                    ✓ Comprado
-                  </button>
-                </div>
-              )}
+              </div>
             </div>
           </div>
         </div>

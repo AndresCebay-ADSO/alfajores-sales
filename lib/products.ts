@@ -3,14 +3,15 @@ export interface ProductItem {
   name: string;
   category: 'Dulce de Leche' | 'Maracuyá' | 'Red Velvet' | string;
   image: string;
-  images?: string[];
+  images: string[];
   imageFit?: 'contain' | 'cover';
-  estimatedPrice?: number;
-  spec?: string;
-  colorway?: string;
-  storeHint?: string;
-  notes?: string;
-  tags?: string[];
+  price: number;
+  stockInitial: number;
+  spec: string;
+  colorway: string;
+  storeHint: string;
+  notes: string;
+  tags: string[];
 }
 
 export const CATEGORIES = [
@@ -31,8 +32,9 @@ export const PRODUCTS: ProductItem[] = [
       '/images/alfajor-dulce-leche-diletoo.jpg',
     ],
     imageFit: 'cover',
-    estimatedPrice: 3500,
-    spec: '10 uds en caja · 8 a la venta',
+    price: 3500,
+    stockInitial: 10,
+    spec: 'Caja original: 10 unidades',
     colorway: 'Arequipe artesanal · Cobertura blanca decorada',
     storeHint: 'Seriautos La 29 · Oficina',
     notes: 'Alfajor artesanal de masa suave que se deshace en la boca, generosamente relleno de arequipe tradicional con cobertura blanca y finas líneas de chocolate.',
@@ -48,8 +50,9 @@ export const PRODUCTS: ProductItem[] = [
       '/images/alfajor-maracuya-diletoo.jpg',
     ],
     imageFit: 'cover',
-    estimatedPrice: 3500,
-    spec: '10 uds en caja · 8 a la venta',
+    price: 3500,
+    stockInitial: 10,
+    spec: 'Caja original: 10 unidades',
     colorway: 'Reducción de maracuyá · Crema de queso dulce',
     storeHint: 'Seriautos La 29 · Oficina',
     notes: 'El balance ideal entre la acidez cítrica del maracuyá y la suavidad del queso crema dulce estilo cheesecake con cobertura blanca.',
@@ -65,11 +68,15 @@ export const PRODUCTS: ProductItem[] = [
       '/images/alfajor-red-velvet-diletoo.jpg',
     ],
     imageFit: 'cover',
-    estimatedPrice: 3500,
-    spec: '10 uds en caja · 8 a la venta',
+    price: 3500,
+    stockInitial: 10,
+    spec: 'Caja original: 10 unidades',
     colorway: 'Masa carmesí · Cacao fino & crema',
     storeHint: 'Seriautos La 29 · Oficina',
     notes: 'Inspirado en la pastelería gourmet: masa aterciopelada roja con notas delicadas de cacao, cobertura blanca con crumble carmesí y relleno cremoso.',
     tags: ['red velvet', 'cacao', 'chocolate', 'especial', 'diletoo'],
   },
 ];
+
+export const COSTO_CAJA_TOTAL = 77500;
+export const UNIDADES_TOTALES_CAJA = 30;

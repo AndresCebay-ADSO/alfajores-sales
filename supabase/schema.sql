@@ -1,32 +1,48 @@
--- Script SQL para Supabase (cuando llegues a casa)
--- 1. Tabla de sabores e inventario
-CREATE TABLE IF NOT EXISTS public.alfajores_flavors (
+-- ====================================================================
+-- ESQUEMA DE BASE DE DATOS SUPABASE — DILETOO (SERIAUTOS LA 29)
+-- ====================================================================
+
+-- 1. Tabla de Sabores e Inventario
+CREATE TABLE IF NOT EXISTS public.products (
   id TEXT PRIMARY KEY,
-  nombre TEXT NOT NULL,
-  sabor TEXT NOT NULL,
-  stock INT NOT NULL DEFAULT 8,
-  precio_unitario INT NOT NULL DEFAULT 3500,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  stock INT NOT NULL DEFAULT 10,
+  price INT NOT NULL DEFAULT 3500,
+  image_url TEXT NOT NULL,
+  notes TEXT,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
--- 2. Tabla de historial de ventas
-CREATE TABLE IF NOT EXISTS public.sales_history (
+-- 2. Tabla de Transacciones y Ventas (Efectivo / Nequi / Consumo)
+CREATE TABLE IF NOT EXISTS public.transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  flavor_id TEXT REFERENCES public.alfajores_flavors(id),
-  nombre TEXT NOT NULL,
-  precio INT NOT NULL,
-  tipo_venta TEXT NOT NULL CHECK (tipo_venta IN ('individual', 'promo', 'combo')),
+  product_id TEXT REFERENCES public.products(id) ON DELETE CASCADE,
+  product_name TEXT NOT NULL,
+  amount INT NOT NULL DEFAULT 3500,
+  method TEXT NOT NULL CHECK (method IN ('efectivo', 'nequi', 'consumido')),
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
--- 3. Habilitar Realtime para que la tía y tú vean los cambios al instante
-ALTER PUBLICATION supabase_realtime ADD TABLE public.alfajores_flavors;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.sales_history;
+-- 3. Habilitar Supabase Realtime (WebSockets para actualización en vivo)
+ALTER PUBLICATION supabase_realtime ADD TABLE public.products;
+ALTER PUBLICATION supabase_realtime ADD TABLE public.transactions;
 
--- 4. Datos iniciales
-INSERT INTO public.alfajores_flavors (id, nombre, sabor, stock, precio_unitario)
+-- 4. Datos Iniciales: La caja completa de 30 unidades Diletoo
+INSERT INTO public.products (id, name, category, stock, price, image_url, notes)
 VALUES 
-  ('dulce-de-leche', 'Dulce de Leche Clásico', 'Arequipe Artesanal', 8, 3500),
-  ('cheesecake-maracuya', 'Cheesecake de Maracuyá', 'Maracuyá & Crema', 8, 3500),
-  ('red-velvet', 'Red Velvet Sublime', 'Cacao & Vainilla', 8, 3500)
-ON CONFLICT (id) DO NOTHING;
+  ('alfajor-dulce-leche', 'Dulce de Leche Clásico', 'Dulce de Leche', 10, 3500, '/images/alfajor-dulce-leche-gemini.jpeg', 'Arequipe artesanal tradicional con cobertura blanca decorada'),
+  ('alfajor-maracuya', 'Cheesecake de Maracuyá', 'Maracuyá', 10, 3500, '/images/alfajor-maracuya-gemini.jpeg', 'Reducción natural de maracuyá y crema suave de queso'),
+  ('alfajor-red-velvet', 'Red Velvet Sublime', 'Red Velvet', 10, 3500, '/images/alfajor-red-velvet-gemini.jpeg', 'Masa aterciopelada de cacao noble con relleno cremoso y crumble')
+ON CONFLICT (id) DO UPDATE SET 
+  stock = EXCLUDED.stock,
+  price = EXCLUDED.price;
+
+-- 5. Consulta para Cuadre de Caja (Vista rápida)
+-- SELECT 
+--   SUM(CASE WHEN method = 'efectivo' THEN amount ELSE 0 END) AS total_efectivo_cajon,
+--   SUM(CASE WHEN method = 'nequi' THEN amount ELSE 0 END) AS total_nequi_digital,
+--   SUM(amount) AS total_ventas,
+--   COUNT(CASE WHEN method != 'consumido' THEN 1 END) AS unidades_vendidas,
+--   COUNT(CASE WHEN method = 'consumido' THEN 1 END) AS unidades_consumidas
+-- FROM public.transactions;
