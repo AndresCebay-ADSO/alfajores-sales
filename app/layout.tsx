@@ -2,8 +2,12 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Alfajores Gourmet — Seriautos La 29",
-  description: "Catálogo y punto de venta editorial para alfajores artesanales gourmet.",
+  title: "Diletoo — Alfajores Gourmet",
+  description: "Catálogo y punto de venta para alfajores artesanales gourmet.",
+  icons: {
+    icon: "/favicon.jpeg",
+    apple: "/logo.jpeg",
+  },
 };
 
 export const viewport: Viewport = {
@@ -21,6 +25,8 @@ export default function RootLayout({
   return (
     <html lang="es">
       <head>
+        <link rel="icon" type="image/jpeg" href="/favicon.jpeg" />
+        <link rel="apple-touch-icon" href="/logo.jpeg" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
