@@ -1,162 +1,220 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  ALFAJORES_PRODUCTS, 
-  CATEGORIES, 
-  COSTO_INVERSION_TOTAL, 
-  UNIDADES_TOTALES, 
-  AlfajorProduct 
-} from '@/lib/alfajores';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { PRODUCTS, CATEGORIES, ProductItem } from '@/lib/products';
 
-interface SaleRecord {
+const STORAGE_KEY_BOUGHT = 'personal_sales_bought_ids_v1';
+const STORAGE_KEY_DISCARDED = 'personal_sales_discarded_ids_v1';
+
+type TabStatus = 'pending' | 'bought' | 'discarded';
+
+interface LastAction {
   id: string;
-  productId: string;
-  productName: string;
-  price: number;
-  promo: boolean;
-  timestamp: number;
+  prevBought: boolean;
+  prevDiscarded: boolean;
+  name: string;
 }
 
-const STORAGE_KEY_STOCK = 'seriautos_alfajores_stock_v1';
-const STORAGE_KEY_SALES = 'seriautos_alfajores_sales_v1';
+function formatCOP(value?: number): string {
+  if (!value || isNaN(value)) return '';
+  return new Intl.NumberFormat('es-CO', {
+    style: 'currency',
+    currency: 'COP',
+    maximumFractionDigits: 0,
+  }).format(value);
+}
 
-export default function PersonalSalesAlfajoresPage() {
+function normalizeText(str: string): string {
+  return (str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function matchesSearch(item: ProductItem, query: string): boolean {
+  if (!query.trim()) return true;
+  const terms = normalizeText(query).split(/\s+/).filter(Boolean);
+  const haystack = normalizeText(
+    [
+      item.name,
+      item.category,
+      item.spec,
+      item.colorway,
+      item.storeHint,
+      item.notes,
+      ...(item.tags || []),
+    ].join(' ')
+  );
+  return terms.every((t) => haystack.includes(t));
+}
+
+function formatCategoryName(str: string): string {
+  if (!str) return '';
+  return str.charAt(0).toUpperCase() + str.slice(1).toLowerCase();
+}
+
+export default function ReplicatedPersonalSalesPage() {
   const [mounted, setMounted] = useState(false);
-  const [activeTab, setActiveTab] = useState<'pos' | 'catalogo' | 'caja'>('pos');
-  const [activeCategory, setActiveCategory] = useState<string>('Todos');
+  const [currentStatusTab, setCurrentStatusTab] = useState<TabStatus>('pending');
+  const [currentCategory, setCurrentCategory] = useState<string>('Todos');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  
+
+  const [boughtIds, setBoughtIds] = useState<Set<string>>(new Set());
+  const [discardedIds, setDiscardedIds] = useState<Set<string>>(new Set());
+
   // Modal de detalle
-  const [selectedProduct, setSelectedProduct] = useState<AlfajorProduct | null>(null);
+  const [activeModalProduct, setActiveModalProduct] = useState<ProductItem | null>(null);
+  const [activeThumbIdx, setActiveThumbIdx] = useState<number>(0);
 
-  // Estado persistido de inventario y ventas
-  const [stock, setStock] = useState<Record<string, number>>(() => {
-    return ALFAJORES_PRODUCTS.reduce((acc, p) => ({ ...acc, [p.id]: p.stockInitial }), {});
-  });
-  const [salesHistory, setSalesHistory] = useState<SaleRecord[]>([]);
+  // Toast para deshacer
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [lastAction, setLastAction] = useState<LastAction | null>(null);
+  const toastTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Toast de deshacer
-  const [toast, setToast] = useState<{ message: string; saleId: string } | null>(null);
-
-  // Carga inicial
+  // Carga de LocalStorage
   useEffect(() => {
     setMounted(true);
     try {
-      const savedStock = localStorage.getItem(STORAGE_KEY_STOCK);
-      const savedSales = localStorage.getItem(STORAGE_KEY_SALES);
-      if (savedStock) setStock(JSON.parse(savedStock));
-      if (savedSales) setSalesHistory(JSON.parse(savedSales));
+      const rawBought = localStorage.getItem(STORAGE_KEY_BOUGHT);
+      if (rawBought) setBoughtIds(new Set(JSON.parse(rawBought)));
+
+      const rawDiscarded = localStorage.getItem(STORAGE_KEY_DISCARDED);
+      if (rawDiscarded) setDiscardedIds(new Set(JSON.parse(rawDiscarded)));
     } catch (e) {
       console.error(e);
     }
   }, []);
 
-  // Guardado automático
+  // Guardado en LocalStorage
   useEffect(() => {
     if (mounted) {
-      localStorage.setItem(STORAGE_KEY_STOCK, JSON.stringify(stock));
-      localStorage.setItem(STORAGE_KEY_SALES, JSON.stringify(salesHistory));
+      try {
+        localStorage.setItem(STORAGE_KEY_BOUGHT, JSON.stringify([...boughtIds]));
+        localStorage.setItem(STORAGE_KEY_DISCARDED, JSON.stringify([...discardedIds]));
+      } catch (e) {
+        console.error(e);
+      }
     }
-  }, [stock, salesHistory, mounted]);
+  }, [boughtIds, discardedIds, mounted]);
 
-  // Cálculos financieros
-  const totalCaja = useMemo(() => {
-    return salesHistory.reduce((sum, s) => sum + s.price, 0);
-  }, [salesHistory]);
+  // Pools de productos
+  const pendingProducts = useMemo(() => {
+    return PRODUCTS.filter((p) => !boughtIds.has(p.id) && !discardedIds.has(p.id));
+  }, [boughtIds, discardedIds]);
 
-  const unidadesVendidas = salesHistory.length;
-  const gananciaNeta = totalCaja - COSTO_INVERSION_TOTAL;
+  const boughtProducts = useMemo(() => {
+    return PRODUCTS.filter((p) => boughtIds.has(p.id));
+  }, [boughtIds]);
 
-  // Registrar venta
-  const handleVenta = (product: AlfajorProduct, price: number, isPromo: boolean) => {
-    const currentStock = stock[product.id] ?? 0;
-    if (currentStock <= 0) {
-      alert("¡Este sabor ya se agotó en el taller!");
-      return;
-    }
+  const discardedProducts = useMemo(() => {
+    return PRODUCTS.filter((p) => discardedIds.has(p.id));
+  }, [discardedIds]);
 
-    const newSale: SaleRecord = {
-      id: crypto.randomUUID(),
-      productId: product.id,
-      productName: product.name,
-      price,
-      promo: isPromo,
-      timestamp: Date.now(),
-    };
+  const basePool = useMemo(() => {
+    if (currentStatusTab === 'pending') return pendingProducts;
+    if (currentStatusTab === 'bought') return boughtProducts;
+    return discardedProducts;
+  }, [currentStatusTab, pendingProducts, boughtProducts, discardedProducts]);
 
-    setStock(prev => ({ ...prev, [product.id]: prev[product.id] - 1 }));
-    setSalesHistory(prev => [...prev, newSale]);
+  const visibleProducts = useMemo(() => {
+    return basePool.filter((item) => {
+      const matchesCat =
+        currentCategory === 'Todos' ||
+        item.category.toLowerCase() === currentCategory.toLowerCase();
+      return matchesCat && matchesSearch(item, searchQuery);
+    });
+  }, [basePool, currentCategory, searchQuery]);
 
-    // Mostrar toast
-    setToast({
-      message: `Venta registrada · ${product.name} (+$${price.toLocaleString('es-CO')})`,
-      saleId: newSale.id,
+  // Cambiar estado de un producto (Chulear / Descartar / Restaurar)
+  const setProductState = (productId: string, targetState: 'pending' | 'bought' | 'discarded') => {
+    const product = PRODUCTS.find((p) => p.id === productId);
+    if (!product) return;
+
+    const prevBought = boughtIds.has(productId);
+    const prevDiscarded = discardedIds.has(productId);
+
+    setLastAction({
+      id: productId,
+      prevBought,
+      prevDiscarded,
+      name: product.name,
     });
 
-    // Auto-ocultar toast después de 5s
-    setTimeout(() => {
-      setToast(prev => (prev?.saleId === newSale.id ? null : prev));
-    }, 5000);
+    setBoughtIds((prev) => {
+      const next = new Set(prev);
+      next.delete(productId);
+      if (targetState === 'bought') next.add(productId);
+      return next;
+    });
 
-    if (selectedProduct) setSelectedProduct(null);
-  };
+    setDiscardedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(productId);
+      if (targetState === 'discarded') next.add(productId);
+      return next;
+    });
 
-  // Deshacer venta
-  const handleUndo = (saleId: string) => {
-    const saleToUndo = salesHistory.find(s => s.id === saleId);
-    if (!saleToUndo) return;
+    if (targetState === 'bought') {
+      triggerToast(`Comprado: ${product.name}`);
+    } else if (targetState === 'discarded') {
+      triggerToast(`Descartado: ${product.name}`);
+    } else {
+      setToastMsg(null);
+    }
 
-    setStock(prev => ({
-      ...prev,
-      [saleToUndo.productId]: (prev[saleToUndo.productId] || 0) + 1,
-    }));
-    setSalesHistory(prev => prev.filter(s => s.id !== saleId));
-    setToast(null);
-  };
-
-  // Reiniciar
-  const handleReset = () => {
-    if (window.confirm("¿Segura de reiniciar el inventario a 8 unidades de cada sabor?")) {
-      setStock(ALFAJORES_PRODUCTS.reduce((acc, p) => ({ ...acc, [p.id]: p.stockInitial }), {}));
-      setSalesHistory([]);
-      setToast(null);
+    if (activeModalProduct?.id === productId) {
+      setActiveModalProduct(null);
     }
   };
 
-  // Enviar WhatsApp a Andrés
-  const handleWhatsApp = () => {
-    const itemsRestantes = ALFAJORES_PRODUCTS.map(p => `• ${p.name}: quedan ${stock[p.id] ?? 0}`).join('\n');
-    const msg = `Hola Andrés! 🍪 Reporte desde Seriautos La 29:\n\n` +
-      `💵 Efectivo en caja: $${totalCaja.toLocaleString('es-CO')} COP\n` +
-      `📦 Unidades vendidas: ${unidadesVendidas} de ${UNIDADES_TOTALES}\n` +
-      `🎯 Estado inversión: ${totalCaja >= COSTO_INVERSION_TOTAL ? '✅ 100% Recuperada' : `Faltan $${(COSTO_INVERSION_TOTAL - totalCaja).toLocaleString('es-CO')}`}\n\n` +
-      `Inventario restante en taller:\n${itemsRestantes}`;
-
-    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+  const triggerToast = (msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMsg(null);
+    }, 4000);
   };
 
-  // Filtrado de productos
-  const filteredProducts = useMemo(() => {
-    return ALFAJORES_PRODUCTS.filter(p => {
-      const matchesCat = activeCategory === 'Todos' || p.category === activeCategory;
-      const cleanSearch = searchQuery.toLowerCase().trim();
-      const matchesSearch = !cleanSearch || 
-        p.name.toLowerCase().includes(cleanSearch) || 
-        p.flavor.toLowerCase().includes(cleanSearch) ||
-        p.notes.toLowerCase().includes(cleanSearch) ||
-        p.tags.some(t => t.includes(cleanSearch));
-      return matchesCat && matchesSearch;
-    });
-  }, [activeCategory, searchQuery]);
+  const handleUndo = () => {
+    if (!lastAction) return;
+    const { id, prevBought, prevDiscarded } = lastAction;
 
-  if (!mounted) {
-    return (
-      <div className="minimal-page flex items-center justify-center text-sm text-neutral-400">
-        Cargando colección Seriautos...
-      </div>
-    );
-  }
+    setBoughtIds((prev) => {
+      const next = new Set(prev);
+      if (prevBought) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+    setDiscardedIds((prev) => {
+      const next = new Set(prev);
+      if (prevDiscarded) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+    setToastMsg(null);
+    setLastAction(null);
+  };
+
+  const resetAllCurrentTab = () => {
+    if (currentStatusTab === 'bought') {
+      setBoughtIds(new Set());
+    } else if (currentStatusTab === 'discarded') {
+      setDiscardedIds(new Set());
+    }
+  };
+
+  // Carrusel del modal
+  const modalGallery = useMemo(() => {
+    if (!activeModalProduct) return [];
+    return activeModalProduct.images && activeModalProduct.images.length > 0
+      ? activeModalProduct.images
+      : [activeModalProduct.image];
+  }, [activeModalProduct]);
+
+  // Eliminamos el guard if (!mounted) return null para que renderice instantáneamente
+
 
   return (
     <div className="minimal-page">
@@ -164,350 +222,363 @@ export default function PersonalSalesAlfajoresPage() {
       <header className="top-bar">
         <div className="top-bar-inner">
           <div className="title-group">
-            <h1 className="page-title">Alfajores Gourmet</h1>
-            <span className="subtle-badge">
-              Seriautos La 29 · <span className="font-semibold text-neutral-800">{unidadesVendidas}/{UNIDADES_TOTALES} vendidos</span>
-            </span>
+            <h1 className="page-title">Mis compras</h1>
+            <span className="subtle-count" id="items-counter">{basePool.length}</span>
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Indicador discreto de caja */}
-            <div className="hidden sm:flex items-baseline gap-1 text-sm bg-neutral-100 px-3 py-1 rounded-full border border-neutral-200">
-              <span className="text-neutral-500 text-xs uppercase font-medium">Caja:</span>
-              <span className="font-bold text-neutral-900">${totalCaja.toLocaleString('es-CO')}</span>
-            </div>
-
-            {/* Selector Segmentado: Venta / Catálogo / Caja */}
+          <div className="top-controls">
+            {/* Selector discreto Pendientes / Listos / Descartados */}
             <div className="segmented-switch" role="tablist">
               <button
                 type="button"
-                onClick={() => setActiveTab('pos')}
-                className={`seg-btn ${activeTab === 'pos' ? 'active' : ''}`}
+                id="tab-pending"
+                onClick={() => setCurrentStatusTab('pending')}
+                className={`seg-btn ${currentStatusTab === 'pending' ? 'active' : ''}`}
+                role="tab"
+                aria-selected={currentStatusTab === 'pending'}
               >
-                Punto de Venta
+                Pendientes
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('catalogo')}
-                className={`seg-btn ${activeTab === 'catalogo' ? 'active' : ''}`}
+                id="tab-bought"
+                onClick={() => setCurrentStatusTab('bought')}
+                className={`seg-btn ${currentStatusTab === 'bought' ? 'active' : ''}`}
+                role="tab"
+                aria-selected={currentStatusTab === 'bought'}
               >
-                Catálogo
+                Listos {boughtProducts.length > 0 && <span id="bought-dot" class="seg-num">{boughtProducts.length}</span>}
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('caja')}
-                className={`seg-btn ${activeTab === 'caja' ? 'active' : ''}`}
+                id="tab-discarded"
+                onClick={() => setCurrentStatusTab('discarded')}
+                className={`seg-btn ${currentStatusTab === 'discarded' ? 'active' : ''}`}
+                role="tab"
+                aria-selected={currentStatusTab === 'discarded'}
               >
-                Caja & Finanzas <span className="seg-num">${Math.round(totalCaja / 1000)}k</span>
+                Descartados {discardedProducts.length > 0 && <span id="discarded-dot" class="seg-num">{discardedProducts.length}</span>}
               </button>
             </div>
           </div>
         </div>
 
-        {/* BUSCADOR Y PASTILLAS DE CATEGORÍA */}
+        {/* BUSCADOR SUAVE Y CATEGORÍAS */}
         <div className="filter-bar">
           <div className="search-box">
-            <svg className="search-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg className="search-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <circle cx="11" cy="11" r="8"></circle>
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
             <input
               type="search"
+              id="search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="minimal-search"
-              placeholder="Buscar sabor, arequipe, maracuyá..."
+              placeholder="Buscar..."
+              autoComplete="off"
             />
             {searchQuery && (
               <button 
+                type="button" 
+                id="clear-search-btn" 
                 onClick={() => setSearchQuery('')}
-                className="absolute right-3 text-xs text-neutral-400 hover:text-neutral-800"
+                className="clear-btn" 
+                aria-label="Limpiar"
               >
                 ✕
               </button>
             )}
           </div>
 
-          <nav className="pills-nav" aria-label="Categorías">
-            {CATEGORIES.map(cat => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setActiveCategory(cat.id)}
-                className={`cat-pill ${activeCategory === cat.id ? 'active' : ''}`}
-              >
-                {cat.label}
-              </button>
-            ))}
+          <nav className="pills-nav" id="category-strip" aria-label="Categorías">
+            {CATEGORIES.map((cat) => {
+              const isActive = currentCategory === cat.id;
+              const label = formatCategoryName(cat.label);
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCurrentCategory(cat.id)}
+                  className={`cat-pill ${isActive ? 'active' : ''}`}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </nav>
         </div>
       </header>
 
-      {/* CONTENIDO PRINCIPAL */}
+      {/* GALERÍA LIMPIA */}
       <main className="content-area">
-        {/* PESTAÑA 1 & 2: VENTA Y CATÁLOGO EDITORIAL */}
-        {(activeTab === 'pos' || activeTab === 'catalogo') && (
-          <>
-            {/* Banner Superior Discreto para Seriautos */}
-            <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-neutral-200">
-              <div>
-                <p className="text-xs uppercase tracking-wider font-semibold text-neutral-400">
-                  {activeTab === 'pos' ? 'Venta Rápida en Oficina' : 'Catálogo para Clientes'}
-                </p>
-                <p className="text-sm text-neutral-600 mt-0.5">
-                  Alfajores artesanales frescos · 3 sabores gourmet
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-neutral-500 font-medium">Promo: 1 por $3.500 · 3 por $10.000</span>
-              </div>
-            </div>
-
-            {/* Grid Minimalista (1 col mobile, 2 col tablet, 3 col desktop) */}
-            <section className="minimal-grid">
-              {filteredProducts.map(product => {
-                const available = stock[product.id] ?? 0;
-                const isOut = available <= 0;
-
-                return (
-                  <article key={product.id} className="item-card">
-                    {/* Foto de alta calidad con click para ver detalle */}
-                    <div 
-                      className="item-photo-wrap" 
-                      onClick={() => setSelectedProduct(product)}
-                      title="Haz clic para ver detalles y fotos adicionales"
-                    >
-                      <img 
-                        src={product.image} 
-                        alt={product.name}
-                        loading="lazy"
-                      />
-                      <span className="item-badge-top">{product.flavor}</span>
-                      <span className={`item-stock-top ${isOut ? 'bg-red-700' : 'bg-neutral-900'}`}>
-                        {isOut ? 'Agotado' : `${available} disponibles`}
-                      </span>
-                    </div>
-
-                    {/* Metadata editorial */}
-                    <div className="item-meta">
-                      <span className="item-cat">{product.category}</span>
-                      <h2 className="item-title">{product.name}</h2>
-                      <p className="item-desc">{product.notes}</p>
-                      <div className="item-price-row">
-                        <span className="item-price">${product.price.toLocaleString('es-CO')} COP</span>
-                        <span className="text-xs text-neutral-400 font-medium">{product.spec.split('·')[0]}</span>
-                      </div>
-                    </div>
-
-                    {/* Acciones de venta directa */}
-                    {activeTab === 'pos' ? (
-                      <div className="item-actions">
-                        <button
-                          type="button"
-                          disabled={isOut}
-                          onClick={() => handleVenta(product, product.price, false)}
-                          className="btn-primary-sell"
-                        >
-                          + Vender ${product.price.toLocaleString('es-CO')}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isOut}
-                          onClick={() => handleVenta(product, product.promoPrice, true)}
-                          className="btn-promo-sell"
-                          title="Precio con descuento o promo combo"
-                        >
-                          Promo $3k
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedProduct(product)}
-                        className="w-full h-9 border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 rounded text-xs font-semibold text-neutral-800 transition-colors"
-                      >
-                        Ver detalles & degustación
-                      </button>
-                    )}
-                  </article>
-                );
-              })}
-            </section>
-          </>
+        {currentStatusTab === 'bought' && boughtProducts.length > 0 && (
+          <div id="status-header-bar" className="bought-header-bar">
+            <span id="status-header-label">Productos que ya compraste</span>
+            <button type="button" onClick={resetAllCurrentTab} className="text-btn">
+              Desmarcar todos
+            </button>
+          </div>
         )}
 
-        {/* PESTAÑA 3: CAJA & FINANZAS (Resumen Seriautos) */}
-        {activeTab === 'caja' && (
-          <section className="max-w-2xl mx-auto space-y-6">
-            <div>
-              <h2 className="text-xl font-bold text-neutral-900 tracking-tight">Cuadre de Caja & Finanzas</h2>
-              <p className="text-xs text-neutral-500 mt-1">Control de inversión de la caja y ventas en Seriautos La 29.</p>
-            </div>
+        {currentStatusTab === 'discarded' && discardedProducts.length > 0 && (
+          <div id="status-header-bar" className="bought-header-bar">
+            <span id="status-header-label">Productos que descartaste al probarlos</span>
+            <button type="button" onClick={resetAllCurrentTab} className="text-btn">
+              Restaurar todos
+            </button>
+          </div>
+        )}
 
-            {/* Strip de métricas limpias */}
-            <div className="stats-strip">
-              <div className="stat-item">
-                <span className="stat-label">Inversión Total</span>
-                <span className="stat-val">${COSTO_INVERSION_TOTAL.toLocaleString('es-CO')}</span>
-                <span className="stat-sub">30 unidades compradas</span>
-              </div>
-              <div className="stat-item">
-                <span className="stat-label">Consumo Taller</span>
-                <span className="stat-val">6 uds</span>
-                <span className="stat-sub">3 Andrés + 3 Tía</span>
-              </div>
-              <div className="stat-item">
-                <span className="stat-label">Efectivo en Caja</span>
-                <span className="stat-val font-black text-neutral-900">${totalCaja.toLocaleString('es-CO')}</span>
-                <span className="stat-sub">{unidadesVendidas} de {UNIDADES_TOTALES} vendidas</span>
-              </div>
-              <div className="stat-item">
-                <span className="stat-label">Ganancia Neta</span>
-                <span className={`stat-val ${gananciaNeta >= 0 ? 'text-green-700' : 'text-neutral-500'}`}>
-                  {gananciaNeta >= 0 ? `+$${gananciaNeta.toLocaleString('es-CO')}` : `Faltan $${Math.abs(gananciaNeta).toLocaleString('es-CO')}`}
-                </span>
-                <span className="stat-sub">{gananciaNeta >= 0 ? '¡100% recuperado!' : 'Para cubrir costo'}</span>
-              </div>
-            </div>
+        {visibleProducts.length > 0 ? (
+          <section id="product-grid" className="minimal-grid" aria-live="polite">
+            {visibleProducts.map((product) => {
+              const isBought = boughtIds.has(product.id);
+              const isDiscarded = discardedIds.has(product.id);
+              const priceFormatted = formatCOP(product.estimatedPrice);
+              const details = [product.spec, product.colorway].filter(Boolean).join(' · ');
+              const fitClass = product.imageFit === 'contain' ? 'fit-contain' : '';
+              const gallery = product.images && product.images.length > 0 ? product.images : [product.image];
+              const hasMultiple = gallery.length > 1;
 
-            {/* Botones de acción financiera */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={handleWhatsApp}
-                className="h-11 bg-neutral-900 hover:bg-neutral-800 text-white font-semibold text-sm rounded flex items-center justify-center gap-2 transition-colors shadow-sm"
-              >
-                📲 Enviar balance a Andrés por WhatsApp
-              </button>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="h-11 border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 font-medium text-xs rounded transition-colors"
-              >
-                Reiniciar inventario inicial (24 uds)
-              </button>
-            </div>
+              const circleClass = isBought
+                ? 'checked'
+                : isDiscarded
+                ? 'discarded-badge'
+                : '';
 
-            {/* Historial de ventas detallado */}
-            <div className="border border-neutral-200 rounded-lg p-5 bg-white">
-              <div className="flex items-center justify-between pb-3 border-b border-neutral-100 mb-3">
-                <h3 className="text-xs uppercase font-bold tracking-wider text-neutral-500">
-                  Registro de Ventas ({salesHistory.length})
-                </h3>
-                <span className="text-xs text-neutral-400">Orden cronológico</span>
-              </div>
-
-              {salesHistory.length === 0 ? (
-                <p className="text-xs text-neutral-400 text-center py-6">Aún no hay ventas registradas.</p>
-              ) : (
-                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {salesHistory.slice().reverse().map((sale) => (
-                    <div key={sale.id} className="flex items-center justify-between py-2 border-b border-neutral-100 last:border-0 text-xs">
-                      <div>
-                        <span className="font-semibold text-neutral-900 block">{sale.productName}</span>
-                        <span className="text-[11px] text-neutral-400">
-                          {sale.promo ? 'Venta Promo' : 'Venta Estándar'} · {new Date(sale.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-bold text-neutral-900">+${sale.price.toLocaleString('es-CO')}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleUndo(sale.id)}
-                          className="text-[11px] text-neutral-400 hover:text-red-600 underline"
-                          title="Anular esta venta"
-                        >
-                          Anular
-                        </button>
-                      </div>
+              return (
+                <article 
+                  key={product.id}
+                  className={`item-card ${isBought ? 'is-bought' : ''} ${isDiscarded ? 'is-discarded' : ''}`}
+                  data-id={product.id}
+                >
+                  <div 
+                    className={`item-photo-wrap ${fitClass}`}
+                    onClick={() => {
+                      setActiveModalProduct(product);
+                      setActiveThumbIdx(0);
+                    }}
+                  >
+                    <div className="item-carousel" data-card-carousel>
+                      {gallery.map((src, idx) => (
+                        <div key={idx} className="item-slide">
+                          <img
+                            src={src}
+                            alt={`${product.name} - foto ${idx + 1}`}
+                            loading="lazy"
+                            className="item-photo"
+                          />
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+
+                    {hasMultiple && (
+                      <div className="card-dots" aria-hidden="true">
+                        {gallery.map((_, i) => (
+                          <span key={i} className={`card-dot ${i === 0 ? 'active' : ''}`}></span>
+                        ))}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      className={`check-circle ${circleClass}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isBought || isDiscarded) {
+                          setProductState(product.id, 'pending');
+                        } else {
+                          setProductState(product.id, 'bought');
+                        }
+                      }}
+                      aria-label={isBought || isDiscarded ? 'Devolver a pendientes' : 'Marcar como comprado'}
+                    >
+                      {isDiscarded ? (
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+                          <line x1="18" y1="6" x2="6" y2="18"></line>
+                          <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                      ) : (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+
+                  <div 
+                    className="item-info"
+                    onClick={() => {
+                      setActiveModalProduct(product);
+                      setActiveThumbIdx(0);
+                    }}
+                  >
+                    <h2 className="item-name">{product.name}</h2>
+                    {details && <p className="item-meta">{details}</p>}
+                    {priceFormatted && <p className="item-price">{priceFormatted}</p>}
+                  </div>
+                </article>
+              );
+            })}
+          </section>
+        ) : (
+          <section id="empty-state" className="minimal-empty">
+            <p className="empty-title">
+              {currentStatusTab === 'pending'
+                ? searchQuery.trim() ? 'Sin resultados' : 'Todo listo por aquí'
+                : currentStatusTab === 'bought'
+                ? 'Aún no has marcado compras'
+                : 'No tienes productos descartados'}
+            </p>
+            <p className="empty-sub">
+              {currentStatusTab === 'pending'
+                ? searchQuery.trim() ? 'Intenta buscar con otra palabra.' : 'No tienes productos pendientes en esta categoría.'
+                : currentStatusTab === 'bought'
+                ? 'Toca el círculo ✓ en cualquier producto cuando ya lo hayas comprado.'
+                : 'Si pruebas un perfume o zapato en el centro y no te convence, abre su detalle y dale a "Descartar".'}
+            </p>
+            {currentStatusTab !== 'pending' && (
+              <button 
+                type="button" 
+                onClick={() => setCurrentStatusTab('pending')}
+                className="pill-outline-btn"
+              >
+                Ver pendientes
+              </button>
+            )}
           </section>
         )}
       </main>
 
-      {/* TOAST FLOTANTE MINIMALISTA PARA DESHACER */}
-      {toast && (
-        <aside className="minimal-toast" role="status">
-          <span>{toast.message}</span>
-          <button 
-            type="button"
-            onClick={() => handleUndo(toast.saleId)}
-            className="toast-undo"
-          >
+      {/* AVISO DISCRETO PARA DESHACER */}
+      {toastMsg && (
+        <div id="undo-toast" className="minimal-toast" role="status">
+          <span id="toast-msg">{toastMsg}</span>
+          <button type="button" onClick={handleUndo} className="toast-undo">
             Deshacer
           </button>
-        </aside>
+        </div>
       )}
 
-      {/* MODAL / SHEET DE DETALLE DE PRODUCTO */}
-      {selectedProduct && (
-        <div className="sheet-backdrop" onClick={() => setSelectedProduct(null)}>
+      {/* DETALLE DEL PRODUCTO (Hoja limpia al tocar un producto) */}
+      {activeModalProduct && (
+        <div 
+          id="detail-modal" 
+          className="backdrop" 
+          onClick={() => setActiveModalProduct(null)}
+        >
           <div 
-            className="sheet-dialog" 
+            className="sheet" 
+            role="dialog" 
+            aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            role="dialog"
           >
-            <div className="sheet-media-box">
-              <img src={selectedProduct.image} alt={selectedProduct.name} />
+            <div 
+              className="sheet-drag" 
+              onClick={() => setActiveModalProduct(null)}
+            >
+              <span></span>
+            </div>
+
+            <div className="sheet-media">
+              <div className="sheet-carousel">
+                <div className={`sheet-slide ${activeModalProduct.imageFit === 'contain' ? 'fit-contain' : ''}`}>
+                  <img 
+                    src={modalGallery[activeThumbIdx] || activeModalProduct.image} 
+                    alt={activeModalProduct.name} 
+                  />
+                </div>
+              </div>
               <button 
-                type="button"
-                onClick={() => setSelectedProduct(null)}
-                className="sheet-close-btn"
+                type="button" 
+                onClick={() => setActiveModalProduct(null)}
+                className="sheet-close-circle" 
                 aria-label="Cerrar"
               >
                 ✕
               </button>
             </div>
 
-            <div className="sheet-content space-y-4">
-              <div>
-                <span className="text-xs uppercase tracking-wider font-semibold text-neutral-400">{selectedProduct.category}</span>
-                <h3 className="text-xl font-bold text-neutral-900 mt-0.5">{selectedProduct.name}</h3>
-                <p className="text-sm font-semibold text-neutral-800 mt-1">{selectedProduct.flavor}</p>
+            {modalGallery.length > 1 && (
+              <div className="sheet-thumbs">
+                {modalGallery.map((src, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setActiveThumbIdx(idx)}
+                    className={`thumb-btn ${idx === activeThumbIdx ? 'active' : ''}`}
+                  >
+                    <img src={src} alt={`Miniatura ${idx + 1}`} />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="sheet-body">
+              <div className="sheet-head">
+                <div>
+                  <p className="sheet-cat">{activeModalProduct.category}</p>
+                  <h2 className="sheet-name">{activeModalProduct.name}</h2>
+                </div>
+                <p className="sheet-price">{formatCOP(activeModalProduct.estimatedPrice)}</p>
               </div>
 
-              <div className="bg-neutral-50 p-3 rounded border border-neutral-100 space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-neutral-500">Especificación:</span>
-                  <span className="font-medium text-neutral-800">{selectedProduct.spec}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-neutral-500">Colorway / Textura:</span>
-                  <span className="font-medium text-neutral-800">{selectedProduct.colorway}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-neutral-500">Stock en taller:</span>
-                  <span className="font-bold text-neutral-900">{stock[selectedProduct.id] ?? 0} unidades</span>
-                </div>
+              <div className="sheet-meta-list">
+                {activeModalProduct.spec && (
+                  <div className="meta-row">
+                    <span>Referencia / Detalle</span>
+                    <strong>{activeModalProduct.spec}</strong>
+                  </div>
+                )}
+                {activeModalProduct.colorway && (
+                  <div className="meta-row">
+                    <span>Notas / Color</span>
+                    <strong>{activeModalProduct.colorway}</strong>
+                  </div>
+                )}
+                {activeModalProduct.storeHint && (
+                  <div className="meta-row">
+                    <span>Dónde mirar</span>
+                    <strong>{activeModalProduct.storeHint}</strong>
+                  </div>
+                )}
               </div>
 
-              <p className="text-xs text-neutral-600 leading-relaxed">
-                {selectedProduct.notes}
-              </p>
+              {activeModalProduct.notes && (
+                <div className="sheet-note-box">
+                  <p>{activeModalProduct.notes}</p>
+                </div>
+              )}
 
-              <div className="pt-2 flex items-center gap-3">
+              {/* ACCIONES EN EL DETALLE */}
+              {boughtIds.has(activeModalProduct.id) || discardedIds.has(activeModalProduct.id) ? (
                 <button
                   type="button"
-                  disabled={(stock[selectedProduct.id] ?? 0) <= 0}
-                  onClick={() => handleVenta(selectedProduct, selectedProduct.price, false)}
-                  className="flex-1 btn-primary-sell h-10"
+                  onClick={() => setProductState(activeModalProduct.id, 'pending')}
+                  className="secondary-action-btn"
                 >
-                  + Vender ${selectedProduct.price.toLocaleString('es-CO')}
+                  ↩ Devolver a pendientes
                 </button>
-                <button
-                  type="button"
-                  disabled={(stock[selectedProduct.id] ?? 0) <= 0}
-                  onClick={() => handleVenta(selectedProduct, selectedProduct.promoPrice, true)}
-                  className="btn-promo-sell px-4 h-10"
-                >
-                  Promo $3.000
-                </button>
-              </div>
+              ) : (
+                <div className="sheet-action-row">
+                  <button
+                    type="button"
+                    onClick={() => setProductState(activeModalProduct.id, 'discarded')}
+                    className="discard-action-btn"
+                  >
+                    ✕ Descartar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProductState(activeModalProduct.id, 'bought')}
+                    className="primary-action-btn"
+                  >
+                    ✓ Comprado
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
