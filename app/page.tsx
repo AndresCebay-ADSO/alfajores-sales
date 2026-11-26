@@ -1,402 +1,517 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { ALFAJORES_CATALOGO } from '@/lib/alfajores';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
+  ALFAJORES_PRODUCTS, 
+  CATEGORIES, 
   COSTO_INVERSION_TOTAL, 
-  TOTAL_UNIDADES_VENTA, 
-  PRECIO_BASE_DEFAULT, 
-  PRECIO_PROMO_DEFAULT,
-  AppState, 
-  SaleRecord 
-} from '@/types';
+  UNIDADES_TOTALES, 
+  AlfajorProduct 
+} from '@/lib/alfajores';
 
-const STORAGE_KEY = 'alfajores_sales_state_v1';
+interface SaleRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  price: number;
+  promo: boolean;
+  timestamp: number;
+}
 
-export default function HomePage() {
+const STORAGE_KEY_STOCK = 'seriautos_alfajores_stock_v1';
+const STORAGE_KEY_SALES = 'seriautos_alfajores_sales_v1';
+
+export default function PersonalSalesAlfajoresPage() {
   const [mounted, setMounted] = useState(false);
-  const [currentTab, setCurrentTab] = useState<'pos' | 'catalogo' | 'metricas'>('pos');
-  const [precioBase, setPrecioBase] = useState<number>(PRECIO_BASE_DEFAULT);
+  const [activeTab, setActiveTab] = useState<'pos' | 'catalogo' | 'caja'>('pos');
+  const [activeCategory, setActiveCategory] = useState<string>('Todos');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  
+  // Modal de detalle
+  const [selectedProduct, setSelectedProduct] = useState<AlfajorProduct | null>(null);
 
-  const [state, setState] = useState<AppState>(() => {
-    return {
-      stock: ALFAJORES_CATALOGO.reduce((acc, curr) => ({ ...acc, [curr.id]: curr.stockInicial }), {}),
-      caja: 0,
-      historial: [],
-    };
+  // Estado persistido de inventario y ventas
+  const [stock, setStock] = useState<Record<string, number>>(() => {
+    return ALFAJORES_PRODUCTS.reduce((acc, p) => ({ ...acc, [p.id]: p.stockInitial }), {});
   });
+  const [salesHistory, setSalesHistory] = useState<SaleRecord[]>([]);
 
-  // Carga inicial de LocalStorage (seguro contra hydration mismatch)
+  // Toast de deshacer
+  const [toast, setToast] = useState<{ message: string; saleId: string } | null>(null);
+
+  // Carga inicial
   useEffect(() => {
     setMounted(true);
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      try {
-        setState(JSON.parse(saved));
-      } catch (e) {
-        console.error("Error al leer localStorage:", e);
-      }
+    try {
+      const savedStock = localStorage.getItem(STORAGE_KEY_STOCK);
+      const savedSales = localStorage.getItem(STORAGE_KEY_SALES);
+      if (savedStock) setStock(JSON.parse(savedStock));
+      if (savedSales) setSalesHistory(JSON.parse(savedSales));
+    } catch (e) {
+      console.error(e);
     }
   }, []);
 
-  // Guardar en LocalStorage cada vez que cambie el estado
+  // Guardado automático
   useEffect(() => {
     if (mounted) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY_STOCK, JSON.stringify(stock));
+      localStorage.setItem(STORAGE_KEY_SALES, JSON.stringify(salesHistory));
     }
-  }, [state, mounted]);
+  }, [stock, salesHistory, mounted]);
 
-  // Funciones de venta
-  const handleVenta = (alfajorId: string, precio: number, tipo: 'individual' | 'promo' | 'combo') => {
-    const stockActual = state.stock[alfajorId] ?? 0;
-    if (stockActual <= 0) {
-      alert("¡Este sabor ya se agotó!");
+  // Cálculos financieros
+  const totalCaja = useMemo(() => {
+    return salesHistory.reduce((sum, s) => sum + s.price, 0);
+  }, [salesHistory]);
+
+  const unidadesVendidas = salesHistory.length;
+  const gananciaNeta = totalCaja - COSTO_INVERSION_TOTAL;
+
+  // Registrar venta
+  const handleVenta = (product: AlfajorProduct, price: number, isPromo: boolean) => {
+    const currentStock = stock[product.id] ?? 0;
+    if (currentStock <= 0) {
+      alert("¡Este sabor ya se agotó en el taller!");
       return;
     }
 
-    const itemCatalogo = ALFAJORES_CATALOGO.find(a => a.id === alfajorId);
-    const nuevaVenta: SaleRecord = {
+    const newSale: SaleRecord = {
       id: crypto.randomUUID(),
-      alfajorId,
-      nombre: itemCatalogo?.nombre || alfajorId,
-      precio,
-      tipoVenta: tipo,
+      productId: product.id,
+      productName: product.name,
+      price,
+      promo: isPromo,
       timestamp: Date.now(),
     };
 
-    setState(prev => ({
-      ...prev,
-      stock: {
-        ...prev.stock,
-        [alfajorId]: prev.stock[alfajorId] - 1,
-      },
-      caja: prev.caja + precio,
-      historial: [...prev.historial, nuevaVenta],
-    }));
+    setStock(prev => ({ ...prev, [product.id]: prev[product.id] - 1 }));
+    setSalesHistory(prev => [...prev, newSale]);
+
+    // Mostrar toast
+    setToast({
+      message: `Venta registrada · ${product.name} (+$${price.toLocaleString('es-CO')})`,
+      saleId: newSale.id,
+    });
+
+    // Auto-ocultar toast después de 5s
+    setTimeout(() => {
+      setToast(prev => (prev?.saleId === newSale.id ? null : prev));
+    }, 5000);
+
+    if (selectedProduct) setSelectedProduct(null);
   };
 
-  // Deshacer última venta
-  const handleDeshacer = () => {
-    if (state.historial.length === 0) {
-      alert("No hay ventas registradas para deshacer.");
-      return;
-    }
-    const ultimaVenta = state.historial[state.historial.length - 1];
-    setState(prev => ({
+  // Deshacer venta
+  const handleUndo = (saleId: string) => {
+    const saleToUndo = salesHistory.find(s => s.id === saleId);
+    if (!saleToUndo) return;
+
+    setStock(prev => ({
       ...prev,
-      stock: {
-        ...prev.stock,
-        [ultimaVenta.alfajorId]: (prev.stock[ultimaVenta.alfajorId] || 0) + 1,
-      },
-      caja: Math.max(0, prev.caja - ultimaVenta.precio),
-      historial: prev.historial.slice(0, -1),
+      [saleToUndo.productId]: (prev[saleToUndo.productId] || 0) + 1,
     }));
+    setSalesHistory(prev => prev.filter(s => s.id !== saleId));
+    setToast(null);
   };
 
-  // Reiniciar inventario
-  const handleReiniciar = () => {
-    const confirmacion = window.confirm("¿Seguro que deseas reiniciar el inventario a 8 unidades de cada sabor?");
-    if (confirmacion) {
-      setState({
-        stock: ALFAJORES_CATALOGO.reduce((acc, curr) => ({ ...acc, [curr.id]: curr.stockInicial }), {}),
-        caja: 0,
-        historial: [],
-      });
+  // Reiniciar
+  const handleReset = () => {
+    if (window.confirm("¿Segura de reiniciar el inventario a 8 unidades de cada sabor?")) {
+      setStock(ALFAJORES_PRODUCTS.reduce((acc, p) => ({ ...acc, [p.id]: p.stockInitial }), {}));
+      setSalesHistory([]);
+      setToast(null);
     }
   };
 
-  // Enviar reporte por WhatsApp
+  // Enviar WhatsApp a Andrés
   const handleWhatsApp = () => {
-    const unidadesVendidas = state.historial.length;
-    const desgloseSabores = ALFAJORES_CATALOGO.map(a => `• ${a.nombre}: quedan ${state.stock[a.id] ?? 0}`).join('\n');
-    
-    const texto = `Hola Andrés! 🍪 Reporte de ventas de Alfajores Gourmet:\n\n` +
-      `💵 Total en caja: $${state.caja.toLocaleString('es-CO')} COP\n` +
-      `📦 Vendidos: ${unidadesVendidas} de ${TOTAL_UNIDADES_VENTA}\n` +
-      `🎯 Inversión recuperada: ${state.caja >= COSTO_INVERSION_TOTAL ? '✅ 100% Recuperada' : `Faltan $${(COSTO_INVERSION_TOTAL - state.caja).toLocaleString('es-CO')}`}\n\n` +
-      `Inventario restante:\n${desgloseSabores}`;
+    const itemsRestantes = ALFAJORES_PRODUCTS.map(p => `• ${p.name}: quedan ${stock[p.id] ?? 0}`).join('\n');
+    const msg = `Hola Andrés! 🍪 Reporte desde Seriautos La 29:\n\n` +
+      `💵 Efectivo en caja: $${totalCaja.toLocaleString('es-CO')} COP\n` +
+      `📦 Unidades vendidas: ${unidadesVendidas} de ${UNIDADES_TOTALES}\n` +
+      `🎯 Estado inversión: ${totalCaja >= COSTO_INVERSION_TOTAL ? '✅ 100% Recuperada' : `Faltan $${(COSTO_INVERSION_TOTAL - totalCaja).toLocaleString('es-CO')}`}\n\n` +
+      `Inventario restante en taller:\n${itemsRestantes}`;
 
-    const url = `https://wa.me/?text=${encodeURIComponent(texto)}`;
-    window.open(url, '_blank');
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
   };
 
-  const unidadesVendidas = state.historial.length;
-  const porcentajeInversion = Math.min(100, Math.round((state.caja / COSTO_INVERSION_TOTAL) * 100));
-  const gananciaNeta = state.caja - COSTO_INVERSION_TOTAL;
+  // Filtrado de productos
+  const filteredProducts = useMemo(() => {
+    return ALFAJORES_PRODUCTS.filter(p => {
+      const matchesCat = activeCategory === 'Todos' || p.category === activeCategory;
+      const cleanSearch = searchQuery.toLowerCase().trim();
+      const matchesSearch = !cleanSearch || 
+        p.name.toLowerCase().includes(cleanSearch) || 
+        p.flavor.toLowerCase().includes(cleanSearch) ||
+        p.notes.toLowerCase().includes(cleanSearch) ||
+        p.tags.some(t => t.includes(cleanSearch));
+      return matchesCat && matchesSearch;
+    });
+  }, [activeCategory, searchQuery]);
 
   if (!mounted) {
-    return <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-zinc-500 text-sm">Cargando...</div>;
+    return (
+      <div className="minimal-page flex items-center justify-center text-sm text-neutral-400">
+        Cargando colección Seriautos...
+      </div>
+    );
   }
 
   return (
-    <main className="min-h-screen bg-zinc-950 text-zinc-100 pb-20 max-w-md mx-auto px-4 pt-4">
-      {/* 1. Header con Caja y Barra de Inversión */}
-      <header className="bg-zinc-900/90 border border-zinc-800 rounded-3xl p-5 shadow-2xl backdrop-blur-md sticky top-2 z-30 mb-5">
-        <div className="flex justify-between items-center mb-1">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Efectivo en Caja</span>
-          <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
-            gananciaNeta >= 0 
-              ? 'bg-emerald-950/80 text-emerald-400 border-emerald-700/60' 
-              : 'bg-zinc-800 text-zinc-400 border-zinc-700'
-          }`}>
-            {gananciaNeta >= 0 ? `Ganancia: +$${gananciaNeta.toLocaleString('es-CO')}` : `Meta: $${COSTO_INVERSION_TOTAL.toLocaleString('es-CO')}`}
-          </span>
+    <div className="minimal-page">
+      {/* CABECERA ULTRA LIMPIA */}
+      <header className="top-bar">
+        <div className="top-bar-inner">
+          <div className="title-group">
+            <h1 className="page-title">Alfajores Gourmet</h1>
+            <span className="subtle-badge">
+              Seriautos La 29 · <span className="font-semibold text-neutral-800">{unidadesVendidas}/{UNIDADES_TOTALES} vendidos</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            {/* Indicador discreto de caja */}
+            <div className="hidden sm:flex items-baseline gap-1 text-sm bg-neutral-100 px-3 py-1 rounded-full border border-neutral-200">
+              <span className="text-neutral-500 text-xs uppercase font-medium">Caja:</span>
+              <span className="font-bold text-neutral-900">${totalCaja.toLocaleString('es-CO')}</span>
+            </div>
+
+            {/* Selector Segmentado: Venta / Catálogo / Caja */}
+            <div className="segmented-switch" role="tablist">
+              <button
+                type="button"
+                onClick={() => setActiveTab('pos')}
+                className={`seg-btn ${activeTab === 'pos' ? 'active' : ''}`}
+              >
+                Punto de Venta
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('catalogo')}
+                className={`seg-btn ${activeTab === 'catalogo' ? 'active' : ''}`}
+              >
+                Catálogo
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('caja')}
+                className={`seg-btn ${activeTab === 'caja' ? 'active' : ''}`}
+              >
+                Caja & Finanzas <span className="seg-num">${Math.round(totalCaja / 1000)}k</span>
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-baseline justify-between mt-1">
-          <h1 className="text-3xl font-black text-emerald-400 tracking-tight">
-            ${state.caja.toLocaleString('es-CO')}
-            <span className="text-xs text-zinc-500 font-normal ml-1.5">COP</span>
-          </h1>
-          <span className="text-xs font-semibold text-zinc-400">
-            {unidadesVendidas} / {TOTAL_UNIDADES_VENTA} vendidos
-          </span>
-        </div>
+        {/* BUSCADOR Y PASTILLAS DE CATEGORÍA */}
+        <div className="filter-bar">
+          <div className="search-box">
+            <svg className="search-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="minimal-search"
+              placeholder="Buscar sabor, arequipe, maracuyá..."
+            />
+            {searchQuery && (
+              <button 
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 text-xs text-neutral-400 hover:text-neutral-800"
+              >
+                ✕
+              </button>
+            )}
+          </div>
 
-        {/* Barra de progreso */}
-        <div className="w-full bg-zinc-800/80 rounded-full h-2 mt-3 overflow-hidden">
-          <div 
-            className="bg-emerald-500 h-2 rounded-full transition-all duration-300"
-            style={{ width: `${porcentajeInversion}%` }}
-          />
+          <nav className="pills-nav" aria-label="Categorías">
+            {CATEGORIES.map(cat => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setActiveCategory(cat.id)}
+                className={`cat-pill ${activeCategory === cat.id ? 'active' : ''}`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </nav>
         </div>
       </header>
 
-      {/* 2. Pestañas de Navegación Segmentada */}
-      <nav className="flex bg-zinc-900 border border-zinc-800/80 p-1 rounded-2xl mb-5 text-xs font-bold">
-        <button
-          onClick={() => setCurrentTab('pos')}
-          className={`flex-1 py-2.5 rounded-xl transition-all cursor-pointer ${
-            currentTab === 'pos' 
-              ? 'bg-zinc-800 text-white shadow-sm' 
-              : 'text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          🏪 Vender
-        </button>
-        <button
-          onClick={() => setCurrentTab('catalogo')}
-          className={`flex-1 py-2.5 rounded-xl transition-all cursor-pointer ${
-            currentTab === 'catalogo' 
-              ? 'bg-zinc-800 text-white shadow-sm' 
-              : 'text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          ✨ Sabores
-        </button>
-        <button
-          onClick={() => setCurrentTab('metricas')}
-          className={`flex-1 py-2.5 rounded-xl transition-all cursor-pointer ${
-            currentTab === 'metricas' 
-              ? 'bg-zinc-800 text-white shadow-sm' 
-              : 'text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          📊 Finanzas
-        </button>
-      </nav>
-
-      {/* 3. VISTA: PUNTO DE VENTA (Para la Tía) */}
-      {currentTab === 'pos' && (
-        <section className="space-y-4">
-          {/* Selector de Precio Rápido */}
-          <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl p-3 flex items-center justify-between text-xs">
-            <span className="text-zinc-400 font-medium">Precio base de venta:</span>
-            <div className="flex gap-1.5">
-              {[3500, 4000].map((p) => (
-                <button
-                  key={p}
-                  onClick={() => setPrecioBase(p)}
-                  className={`px-3 py-1 rounded-lg font-bold transition-all ${
-                    precioBase === p 
-                      ? 'bg-emerald-600 text-white shadow-sm' 
-                      : 'bg-zinc-800 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  ${p.toLocaleString('es-CO')}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Tarjetas de Sabores */}
-          {ALFAJORES_CATALOGO.map((alf) => {
-            const stockRestante = state.stock[alf.id] ?? 0;
-            const agotado = stockRestante <= 0;
-
-            return (
-              <article 
-                key={alf.id}
-                className={`bg-zinc-900/90 border rounded-2xl p-4 transition-all duration-200 ${alf.colorTheme.border} ${
-                  agotado ? 'opacity-40 grayscale' : 'shadow-sm'
-                }`}
-              >
-                <div className="flex justify-between items-start mb-2">
-                  <div>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${alf.colorTheme.badge}`}>
-                      {alf.sabor}
-                    </span>
-                    <h2 className="text-base font-bold text-white mt-1">{alf.nombre}</h2>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[11px] text-zinc-400 block font-medium">Stock</span>
-                    <span className={`text-xl font-black ${stockRestante <= 2 ? 'text-rose-400' : 'text-zinc-100'}`}>
-                      {stockRestante}
-                    </span>
-                  </div>
-                </div>
-
-                <p className="text-xs text-zinc-400 mb-4 line-clamp-1">{alf.descripcion}</p>
-
-                {/* Botones de acción táctiles */}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    disabled={agotado}
-                    onClick={() => handleVenta(alf.id, precioBase, 'individual')}
-                    className="py-3 bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 text-white font-bold rounded-xl text-sm flex items-center justify-center gap-1.5 shadow-md shadow-emerald-950/40 transition-all cursor-pointer"
-                  >
-                    <span>+ Vender</span>
-                    <span className="text-xs opacity-80">(${precioBase.toLocaleString('es-CO')})</span>
-                  </button>
-
-                  <button
-                    disabled={agotado}
-                    onClick={() => handleVenta(alfajorIdPromo(alf.id), PRECIO_PROMO_DEFAULT, 'promo')}
-                    className="py-3 bg-zinc-800 hover:bg-zinc-700 active:scale-95 disabled:bg-zinc-800/40 disabled:text-zinc-600 text-zinc-200 font-semibold rounded-xl text-sm flex items-center justify-center gap-1 border border-zinc-700 transition-all cursor-pointer"
-                  >
-                    <span>Promo</span>
-                    <span className="text-xs text-zinc-400">(${PRECIO_PROMO_DEFAULT.toLocaleString('es-CO')})</span>
-                  </button>
-                </div>
-              </article>
-            );
-          })}
-
-          {/* Acciones de Cuadre y Deshacer */}
-          <div className="pt-2 space-y-2.5">
-            <button
-              onClick={handleDeshacer}
-              className="w-full py-2.5 bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-zinc-400 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer"
-            >
-              ↩ Deshacer última venta
-            </button>
-
-            <button
-              onClick={handleWhatsApp}
-              className="w-full py-3.5 bg-green-600 hover:bg-green-500 text-white font-bold rounded-2xl text-sm flex items-center justify-center gap-2 shadow-lg shadow-green-950/50 active:scale-98 transition-all cursor-pointer"
-            >
-              📲 Enviar reporte de caja a Andrés
-            </button>
-
-            <button
-              onClick={handleReiniciar}
-              className="w-full text-center text-[11px] text-zinc-600 hover:text-zinc-400 py-1"
-            >
-              Reiniciar inventario a 8 unidades
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* 4. VISTA: CATÁLOGO VISUAL (Para mostrar al cliente) */}
-      {currentTab === 'catalogo' && (
-        <section className="space-y-4">
-          <div className="text-center py-2">
-            <h2 className="text-lg font-bold text-white">Nuestros Alfajores Artesanales</h2>
-            <p className="text-xs text-zinc-400">Elaborados con ingredientes premium y relleno abundante.</p>
-          </div>
-
-          {ALFAJORES_CATALOGO.map((alf) => (
-            <div key={alf.id} className="bg-zinc-900 border border-zinc-800 rounded-3xl overflow-hidden shadow-lg">
-              <div className="h-44 w-full relative overflow-hidden bg-zinc-800">
-                <img 
-                  src={alf.imagen} 
-                  alt={alf.nombre}
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute top-3 left-3">
-                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border backdrop-blur-md ${alf.colorTheme.badge}`}>
-                    {alf.sabor}
-                  </span>
-                </div>
-                <div className="absolute bottom-3 right-3 bg-zinc-950/80 backdrop-blur-md px-3 py-1 rounded-full border border-zinc-700/80">
-                  <span className="text-xs font-black text-emerald-400">${precioBase.toLocaleString('es-CO')} COP</span>
-                </div>
+      {/* CONTENIDO PRINCIPAL */}
+      <main className="content-area">
+        {/* PESTAÑA 1 & 2: VENTA Y CATÁLOGO EDITORIAL */}
+        {(activeTab === 'pos' || activeTab === 'catalogo') && (
+          <>
+            {/* Banner Superior Discreto para Seriautos */}
+            <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-neutral-200">
+              <div>
+                <p className="text-xs uppercase tracking-wider font-semibold text-neutral-400">
+                  {activeTab === 'pos' ? 'Venta Rápida en Oficina' : 'Catálogo para Clientes'}
+                </p>
+                <p className="text-sm text-neutral-600 mt-0.5">
+                  Alfajores artesanales frescos · 3 sabores gourmet
+                </p>
               </div>
 
-              <div className="p-4">
-                <h3 className="font-bold text-white text-base mb-1">{alf.nombre}</h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">{alf.descripcion}</p>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-neutral-500 font-medium">Promo: 1 por $3.500 · 3 por $10.000</span>
               </div>
             </div>
-          ))}
 
-          {/* Banner Promo Combo */}
-          <div className="bg-gradient-to-r from-amber-500/20 via-rose-500/20 to-emerald-500/20 border border-zinc-700/60 rounded-2xl p-4 text-center">
-            <span className="text-xs font-black uppercase text-amber-300 tracking-wider">Super Promo Familiar</span>
-            <p className="text-sm font-bold text-white mt-1">Lleva 3 alfajores (uno de cada sabor)</p>
-            <p className="text-2xl font-black text-emerald-400 mt-1">$10.000 COP</p>
-            <span className="text-[11px] text-zinc-400">Ahorras $500 COP</span>
-          </div>
-        </section>
-      )}
+            {/* Grid Minimalista (1 col mobile, 2 col tablet, 3 col desktop) */}
+            <section className="minimal-grid">
+              {filteredProducts.map(product => {
+                const available = stock[product.id] ?? 0;
+                const isOut = available <= 0;
 
-      {/* 5. VISTA: FINANZAS Y MÉTRICAS (Para Andrés) */}
-      {currentTab === 'metricas' && (
-        <section className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3.5">
-              <span className="text-[11px] text-zinc-400 font-semibold block">Costo Caja Total</span>
-              <span className="text-lg font-black text-zinc-200">${COSTO_INVERSION_TOTAL.toLocaleString('es-CO')}</span>
-              <span className="text-[10px] text-zinc-500 block mt-0.5">30 unidades ($2.583 c/u)</span>
-            </div>
-
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3.5">
-              <span className="text-[11px] text-zinc-400 font-semibold block">Consumo Familiar</span>
-              <span className="text-lg font-black text-amber-400">6 uds</span>
-              <span className="text-[10px] text-zinc-500 block mt-0.5">3 Andrés + 3 Tía</span>
-            </div>
-
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3.5">
-              <span className="text-[11px] text-zinc-400 font-semibold block">Recaudado</span>
-              <span className="text-lg font-black text-emerald-400">${state.caja.toLocaleString('es-CO')}</span>
-              <span className="text-[10px] text-zinc-500 block mt-0.5">{unidadesVendidas} vendidos</span>
-            </div>
-
-            <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-3.5">
-              <span className="text-[11px] text-zinc-400 font-semibold block">Ganancia Neta</span>
-              <span className={`text-lg font-black ${gananciaNeta >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {gananciaNeta >= 0 ? `+$${gananciaNeta.toLocaleString('es-CO')}` : `-$${Math.abs(gananciaNeta).toLocaleString('es-CO')}`}
-              </span>
-              <span className="text-[10px] text-zinc-500 block mt-0.5">Tras recuperar costo</span>
-            </div>
-          </div>
-
-          {/* Historial de Ventas */}
-          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4">
-            <h3 className="text-xs font-bold uppercase text-zinc-400 mb-3 tracking-wider">Últimas Ventas ({state.historial.length})</h3>
-            {state.historial.length === 0 ? (
-              <p className="text-xs text-zinc-500 text-center py-4">Aún no se han registrado ventas.</p>
-            ) : (
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1 text-xs">
-                {state.historial.slice().reverse().map((s) => (
-                  <div key={s.id} className="flex justify-between items-center py-1.5 border-b border-zinc-800/60 last:border-0">
-                    <div>
-                      <span className="font-semibold text-zinc-200 block">{s.nombre}</span>
-                      <span className="text-[10px] text-zinc-500 capitalize">{s.tipoVenta}</span>
+                return (
+                  <article key={product.id} className="item-card">
+                    {/* Foto de alta calidad con click para ver detalle */}
+                    <div 
+                      className="item-photo-wrap" 
+                      onClick={() => setSelectedProduct(product)}
+                      title="Haz clic para ver detalles y fotos adicionales"
+                    >
+                      <img 
+                        src={product.image} 
+                        alt={product.name}
+                        loading="lazy"
+                      />
+                      <span className="item-badge-top">{product.flavor}</span>
+                      <span className={`item-stock-top ${isOut ? 'bg-red-700' : 'bg-neutral-900'}`}>
+                        {isOut ? 'Agotado' : `${available} disponibles`}
+                      </span>
                     </div>
-                    <span className="font-bold text-emerald-400">+${s.precio.toLocaleString('es-CO')}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-    </main>
-  );
-}
 
-function alfajorIdPromo(id: string): string {
-  return id;
+                    {/* Metadata editorial */}
+                    <div className="item-meta">
+                      <span className="item-cat">{product.category}</span>
+                      <h2 className="item-title">{product.name}</h2>
+                      <p className="item-desc">{product.notes}</p>
+                      <div className="item-price-row">
+                        <span className="item-price">${product.price.toLocaleString('es-CO')} COP</span>
+                        <span className="text-xs text-neutral-400 font-medium">{product.spec.split('·')[0]}</span>
+                      </div>
+                    </div>
+
+                    {/* Acciones de venta directa */}
+                    {activeTab === 'pos' ? (
+                      <div className="item-actions">
+                        <button
+                          type="button"
+                          disabled={isOut}
+                          onClick={() => handleVenta(product, product.price, false)}
+                          className="btn-primary-sell"
+                        >
+                          + Vender ${product.price.toLocaleString('es-CO')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isOut}
+                          onClick={() => handleVenta(product, product.promoPrice, true)}
+                          className="btn-promo-sell"
+                          title="Precio con descuento o promo combo"
+                        >
+                          Promo $3k
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProduct(product)}
+                        className="w-full h-9 border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 rounded text-xs font-semibold text-neutral-800 transition-colors"
+                      >
+                        Ver detalles & degustación
+                      </button>
+                    )}
+                  </article>
+                );
+              })}
+            </section>
+          </>
+        )}
+
+        {/* PESTAÑA 3: CAJA & FINANZAS (Resumen Seriautos) */}
+        {activeTab === 'caja' && (
+          <section className="max-w-2xl mx-auto space-y-6">
+            <div>
+              <h2 className="text-xl font-bold text-neutral-900 tracking-tight">Cuadre de Caja & Finanzas</h2>
+              <p className="text-xs text-neutral-500 mt-1">Control de inversión de la caja y ventas en Seriautos La 29.</p>
+            </div>
+
+            {/* Strip de métricas limpias */}
+            <div className="stats-strip">
+              <div className="stat-item">
+                <span className="stat-label">Inversión Total</span>
+                <span className="stat-val">${COSTO_INVERSION_TOTAL.toLocaleString('es-CO')}</span>
+                <span className="stat-sub">30 unidades compradas</span>
+              </div>
+              <div className="stat-item">
+                <span className="stat-label">Consumo Taller</span>
+                <span className="stat-val">6 uds</span>
+                <span className="stat-sub">3 Andrés + 3 Tía</span>
+              </div>
+              <div className="stat-item">
+                <span className="stat-label">Efectivo en Caja</span>
+                <span className="stat-val font-black text-neutral-900">${totalCaja.toLocaleString('es-CO')}</span>
+                <span className="stat-sub">{unidadesVendidas} de {UNIDADES_TOTALES} vendidas</span>
+              </div>
+              <div className="stat-item">
+                <span className="stat-label">Ganancia Neta</span>
+                <span className={`stat-val ${gananciaNeta >= 0 ? 'text-green-700' : 'text-neutral-500'}`}>
+                  {gananciaNeta >= 0 ? `+$${gananciaNeta.toLocaleString('es-CO')}` : `Faltan $${Math.abs(gananciaNeta).toLocaleString('es-CO')}`}
+                </span>
+                <span className="stat-sub">{gananciaNeta >= 0 ? '¡100% recuperado!' : 'Para cubrir costo'}</span>
+              </div>
+            </div>
+
+            {/* Botones de acción financiera */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={handleWhatsApp}
+                className="h-11 bg-neutral-900 hover:bg-neutral-800 text-white font-semibold text-sm rounded flex items-center justify-center gap-2 transition-colors shadow-sm"
+              >
+                📲 Enviar balance a Andrés por WhatsApp
+              </button>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="h-11 border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 font-medium text-xs rounded transition-colors"
+              >
+                Reiniciar inventario inicial (24 uds)
+              </button>
+            </div>
+
+            {/* Historial de ventas detallado */}
+            <div className="border border-neutral-200 rounded-lg p-5 bg-white">
+              <div className="flex items-center justify-between pb-3 border-b border-neutral-100 mb-3">
+                <h3 className="text-xs uppercase font-bold tracking-wider text-neutral-500">
+                  Registro de Ventas ({salesHistory.length})
+                </h3>
+                <span className="text-xs text-neutral-400">Orden cronológico</span>
+              </div>
+
+              {salesHistory.length === 0 ? (
+                <p className="text-xs text-neutral-400 text-center py-6">Aún no hay ventas registradas.</p>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {salesHistory.slice().reverse().map((sale) => (
+                    <div key={sale.id} className="flex items-center justify-between py-2 border-b border-neutral-100 last:border-0 text-xs">
+                      <div>
+                        <span className="font-semibold text-neutral-900 block">{sale.productName}</span>
+                        <span className="text-[11px] text-neutral-400">
+                          {sale.promo ? 'Venta Promo' : 'Venta Estándar'} · {new Date(sale.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold text-neutral-900">+${sale.price.toLocaleString('es-CO')}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleUndo(sale.id)}
+                          className="text-[11px] text-neutral-400 hover:text-red-600 underline"
+                          title="Anular esta venta"
+                        >
+                          Anular
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* TOAST FLOTANTE MINIMALISTA PARA DESHACER */}
+      {toast && (
+        <aside className="minimal-toast" role="status">
+          <span>{toast.message}</span>
+          <button 
+            type="button"
+            onClick={() => handleUndo(toast.saleId)}
+            className="toast-undo"
+          >
+            Deshacer
+          </button>
+        </aside>
+      )}
+
+      {/* MODAL / SHEET DE DETALLE DE PRODUCTO */}
+      {selectedProduct && (
+        <div className="sheet-backdrop" onClick={() => setSelectedProduct(null)}>
+          <div 
+            className="sheet-dialog" 
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+          >
+            <div className="sheet-media-box">
+              <img src={selectedProduct.image} alt={selectedProduct.name} />
+              <button 
+                type="button"
+                onClick={() => setSelectedProduct(null)}
+                className="sheet-close-btn"
+                aria-label="Cerrar"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="sheet-content space-y-4">
+              <div>
+                <span className="text-xs uppercase tracking-wider font-semibold text-neutral-400">{selectedProduct.category}</span>
+                <h3 className="text-xl font-bold text-neutral-900 mt-0.5">{selectedProduct.name}</h3>
+                <p className="text-sm font-semibold text-neutral-800 mt-1">{selectedProduct.flavor}</p>
+              </div>
+
+              <div className="bg-neutral-50 p-3 rounded border border-neutral-100 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-neutral-500">Especificación:</span>
+                  <span className="font-medium text-neutral-800">{selectedProduct.spec}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500">Colorway / Textura:</span>
+                  <span className="font-medium text-neutral-800">{selectedProduct.colorway}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-500">Stock en taller:</span>
+                  <span className="font-bold text-neutral-900">{stock[selectedProduct.id] ?? 0} unidades</span>
+                </div>
+              </div>
+
+              <p className="text-xs text-neutral-600 leading-relaxed">
+                {selectedProduct.notes}
+              </p>
+
+              <div className="pt-2 flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={(stock[selectedProduct.id] ?? 0) <= 0}
+                  onClick={() => handleVenta(selectedProduct, selectedProduct.price, false)}
+                  className="flex-1 btn-primary-sell h-10"
+                >
+                  + Vender ${selectedProduct.price.toLocaleString('es-CO')}
+                </button>
+                <button
+                  type="button"
+                  disabled={(stock[selectedProduct.id] ?? 0) <= 0}
+                  onClick={() => handleVenta(selectedProduct, selectedProduct.promoPrice, true)}
+                  className="btn-promo-sell px-4 h-10"
+                >
+                  Promo $3.000
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
