@@ -222,7 +222,12 @@ export default function ReplicatedPersonalSalesPage() {
       <header className="top-bar">
         <div className="top-bar-inner">
           <div className="title-group">
-            <h1 className="page-title">Mis compras</h1>
+            <img 
+              src="/logo.jpeg" 
+              alt="Diletoo" 
+              style={{ width: '28px', height: '28px', borderRadius: '999px', objectFit: 'cover', border: '1px solid var(--border)' }} 
+            />
+            <h1 className="page-title">Diletoo</h1>
             <span className="subtle-count" id="items-counter">{basePool.length}</span>
           </div>
 
