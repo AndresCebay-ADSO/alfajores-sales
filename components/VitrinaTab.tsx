@@ -1,25 +1,15 @@
 'use client';
 
 import React from 'react';
-import {
-  PRODUCTS,
-  PRECIO_UNITARIO,
-  PRECIO_PROMO,
-  PRECIO_COMBO_3,
-  ProductItem,
-} from '@/lib/products';
+import { PRODUCTS, ProductItem } from '@/lib/products';
 import { PaymentMethod, MainTab } from '@/types';
 import { formatCOP } from '@/lib/format';
 
 interface VitrinaTabProps {
   stock: Record<string, number>;
-  totalStockDisponible: number;
   totalEfectivo: number;
   totalNequi: number;
   totalPendiente: number;
-  isPromoMode: boolean;
-  onTogglePromoMode: (promo: boolean) => void;
-  onOpenComboModal: () => void;
   onRegisterSale: (product: ProductItem, method: PaymentMethod) => void;
   onOpenPendingSingle: (product: ProductItem) => void;
   onSelectTab: (tab: MainTab) => void;
@@ -28,13 +18,9 @@ interface VitrinaTabProps {
 
 export function VitrinaTab({
   stock,
-  totalStockDisponible,
   totalEfectivo,
   totalNequi,
   totalPendiente,
-  isPromoMode,
-  onTogglePromoMode,
-  onOpenComboModal,
   onRegisterSale,
   onOpenPendingSingle,
   onSelectTab,
@@ -42,7 +28,7 @@ export function VitrinaTab({
 }: VitrinaTabProps) {
   return (
     <>
-      <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-neutral-200">
+      <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-neutral-200">
         <div>
           <p className="text-xs uppercase tracking-wider font-semibold text-neutral-400">
             Vitrina · Punto de Venta
@@ -50,66 +36,30 @@ export function VitrinaTab({
           <p className="text-sm text-neutral-600 mt-0.5">
             Toca el método de pago para descontar del inventario al instante
           </p>
-          {/* Subresumen en móvil */}
-          <div className="flex flex-wrap sm:hidden items-center gap-x-3 gap-y-1 text-xs text-neutral-500 font-medium mt-2">
-            <span>
-              Efectivo:{' '}
-              <strong className="text-neutral-900">{formatCOP(totalEfectivo)}</strong>
-            </span>
-            <span className="text-neutral-300">·</span>
-            <span>
-              Nequi: <strong className="text-neutral-900">{formatCOP(totalNequi)}</strong>
-            </span>
-            {totalPendiente > 0 && (
-              <>
-                <span className="text-neutral-300">·</span>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('caja')}
-                  className="text-amber-700 underline font-semibold"
-                >
-                  Por cobrar: {formatCOP(totalPendiente)}
-                </button>
-              </>
-            )}
-          </div>
         </div>
 
-        {/* Controles de Tarifa (Normal / Promo) y Combo 3x$10.000 */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center bg-neutral-100 p-1 rounded-lg border border-neutral-200 text-xs">
-            <button
-              type="button"
-              onClick={() => onTogglePromoMode(false)}
-              className={`px-2.5 py-1.5 rounded-md font-medium transition-all ${
-                !isPromoMode
-                  ? 'bg-white text-neutral-900 shadow-sm'
-                  : 'text-neutral-500 hover:text-neutral-800'
-              }`}
-            >
-              Normal {formatCOP(PRECIO_UNITARIO)}
-            </button>
-            <button
-              type="button"
-              onClick={() => onTogglePromoMode(true)}
-              className={`px-2.5 py-1.5 rounded-md font-medium transition-all ${
-                isPromoMode
-                  ? 'bg-amber-500 text-white shadow-sm'
-                  : 'text-neutral-500 hover:text-neutral-800'
-              }`}
-            >
-              Promo {formatCOP(PRECIO_PROMO)}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            disabled={totalStockDisponible < 3}
-            onClick={onOpenComboModal}
-            className="h-8 px-3 rounded-lg bg-neutral-900 hover:bg-neutral-800 disabled:bg-neutral-200 disabled:text-neutral-400 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors shadow-sm"
-          >
-            <span>🍪 Combo 3 × {formatCOP(PRECIO_COMBO_3)}</span>
-          </button>
+        {/* Subresumen en móvil */}
+        <div className="flex flex-wrap sm:hidden items-center gap-x-3 gap-y-1 text-xs text-neutral-500 font-medium">
+          <span>
+            Efectivo:{' '}
+            <strong className="text-neutral-900">{formatCOP(totalEfectivo)}</strong>
+          </span>
+          <span className="text-neutral-300">·</span>
+          <span>
+            Nequi: <strong className="text-neutral-900">{formatCOP(totalNequi)}</strong>
+          </span>
+          {totalPendiente > 0 && (
+            <>
+              <span className="text-neutral-300">·</span>
+              <button
+                type="button"
+                onClick={() => onSelectTab('caja')}
+                className="text-amber-700 underline font-semibold"
+              >
+                Por cobrar: {formatCOP(totalPendiente)}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -119,7 +69,6 @@ export function VitrinaTab({
           const available = stock[product.id] ?? 0;
           const isOut = available <= 0;
           const isLow = available > 0 && available <= 3;
-          const displayPrice = isPromoMode ? product.promoPrice : product.price;
 
           const cashJustClicked = recentActionKey === `${product.id}-efectivo`;
           const nequiJustClicked = recentActionKey === `${product.id}-nequi`;
@@ -158,19 +107,7 @@ export function VitrinaTab({
               {/* Metadata */}
               <div className="item-info">
                 <h2 className="item-name">{product.name}</h2>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <p className="item-price">{formatCOP(displayPrice)}</p>
-                  {isPromoMode && (
-                    <>
-                      <span className="text-xs text-neutral-400 line-through">
-                        {formatCOP(product.price)}
-                      </span>
-                      <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                        Promo
-                      </span>
-                    </>
-                  )}
-                </div>
+                <p className="item-price">{formatCOP(product.price)}</p>
               </div>
 
               {/* Acciones principales de venta: Efectivo y Nequi */}

@@ -6,24 +6,16 @@ import {
   COSTO_CAJA_TOTAL,
   UNIDADES_TOTALES_CAJA,
   PRECIO_UNITARIO,
-  PRECIO_COMBO_3,
   ProductItem,
 } from '@/lib/products';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { formatCOP } from '@/lib/format';
-import {
-  PaymentMethod,
-  SalePricingMode,
-  MainTab,
-  Transaction,
-  TransactionItem,
-} from '@/types';
+import { PaymentMethod, MainTab, Transaction } from '@/types';
 import { HeaderBar } from '@/components/HeaderBar';
 import { VitrinaTab } from '@/components/VitrinaTab';
 import { CajaTab } from '@/components/CajaTab';
 import { HistorialTab, HistoryFilter } from '@/components/HistorialTab';
-import { ComboModal } from '@/components/ComboModal';
-import { PendingModal, PendingDraft } from '@/components/PendingModal';
+import { PendingModal } from '@/components/PendingModal';
 import { PinModal } from '@/components/PinModal';
 
 const STORAGE_KEY_STOCK = 'diletoo_stock_v3';
@@ -39,7 +31,6 @@ export default function DiletooSalesPage() {
   const pendingActionRef = useRef<(() => void) | null>(null);
 
   const [currentTab, setCurrentTab] = useState<MainTab>('vitrina');
-  const [isPromoMode, setIsPromoMode] = useState<boolean>(false);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('todos');
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
 
@@ -55,12 +46,8 @@ export default function DiletooSalesPage() {
   const [recentActionKey, setRecentActionKey] = useState<string | null>(null);
   const actionFeedbackTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Modal de Combo 3 x $10.000
-  const [isComboModalOpen, setIsComboModalOpen] = useState<boolean>(false);
-  const [comboSelection, setComboSelection] = useState<Record<string, number>>({});
-
   // Modal de Por Cobrar (Fiado)
-  const [pendingDraft, setPendingDraft] = useState<PendingDraft | null>(null);
+  const [pendingProduct, setPendingProduct] = useState<ProductItem | null>(null);
   const [debtorInput, setDebtorInput] = useState<string>('');
 
   // Toast para deshacer
@@ -121,11 +108,7 @@ export default function DiletooSalesPage() {
           timestamp: row.created_at
             ? new Date(String(row.created_at)).getTime()
             : Date.now(),
-          pricingMode: (row.pricing_mode as SalePricingMode) || undefined,
           debtorName: row.debtor_name ? String(row.debtor_name) : undefined,
-          items: Array.isArray(row.items)
-            ? (row.items as TransactionItem[])
-            : undefined,
         }));
         setTransactions(mappedTx);
       }
@@ -253,18 +236,14 @@ export default function DiletooSalesPage() {
         product_name: tx.productName,
         amount: tx.amount,
         method: tx.method,
-        pricing_mode: tx.pricingMode || 'normal',
         debtor_name: tx.debtorName || null,
-        items: tx.items || null,
         created_at: new Date(tx.timestamp).toISOString(),
       });
 
       if (error) {
-        const fallbackProductId =
-          tx.items && tx.items.length > 0 ? tx.items[0].productId : tx.productId;
         await supabase.from('transactions').insert({
           id: tx.id,
-          product_id: fallbackProductId,
+          product_id: tx.productId,
           product_name: tx.productName,
           amount: tx.amount,
           method: tx.method === 'pendiente' ? 'efectivo' : tx.method,
@@ -274,13 +253,6 @@ export default function DiletooSalesPage() {
     } catch (e) {
       console.warn('Error inserting transaction in Supabase:', e);
     }
-  };
-
-  const getTxUnits = (tx: Transaction): number => {
-    if (tx.items && tx.items.length > 0) {
-      return tx.items.reduce((acc, item) => acc + item.quantity, 0);
-    }
-    return 1;
   };
 
   // Cálculos contables
@@ -315,15 +287,11 @@ export default function DiletooSalesPage() {
   const totalRecaudado = totalEfectivo + totalNequi;
 
   const unidadesVendidas = useMemo(() => {
-    return transactions
-      .filter((t) => t.method !== 'consumido')
-      .reduce((sum, t) => sum + getTxUnits(t), 0);
+    return transactions.filter((t) => t.method !== 'consumido').length;
   }, [transactions]);
 
   const unidadesConsumidas = useMemo(() => {
-    return transactions
-      .filter((t) => t.method === 'consumido')
-      .reduce((sum, t) => sum + getTxUnits(t), 0);
+    return transactions.filter((t) => t.method === 'consumido').length;
   }, [transactions]);
 
   const totalStockDisponible = useMemo(() => {
@@ -358,24 +326,7 @@ export default function DiletooSalesPage() {
     });
 
     transactions.forEach((tx) => {
-      if (tx.items && tx.items.length > 0) {
-        const totalUnitsInTx = tx.items.reduce((s, i) => s + i.quantity, 0) || 1;
-        tx.items.forEach((item) => {
-          if (!map[item.productId]) {
-            map[item.productId] = { sold: 0, consumed: 0, revenue: 0 };
-          }
-          if (tx.method === 'consumido') {
-            map[item.productId].consumed += item.quantity;
-          } else {
-            map[item.productId].sold += item.quantity;
-            if (tx.method !== 'pendiente') {
-              map[item.productId].revenue += Math.round(
-                (tx.amount * item.quantity) / totalUnitsInTx
-              );
-            }
-          }
-        });
-      } else if (map[tx.productId]) {
+      if (map[tx.productId]) {
         if (tx.method === 'consumido') {
           map[tx.productId].consumed += 1;
         } else {
@@ -398,7 +349,7 @@ export default function DiletooSalesPage() {
     }, 1100);
   };
 
-  // Registrar transacción individual
+  // Registrar transacción individual ($4.000 fijo o $0 consumo)
   const executeRegister = (
     product: ProductItem,
     method: PaymentMethod,
@@ -410,11 +361,7 @@ export default function DiletooSalesPage() {
       return;
     }
 
-    const activeUnitPrice = isPromoMode ? product.promoPrice : product.price;
-    const amount = method === 'consumido' ? 0 : activeUnitPrice;
-    const pricingMode: SalePricingMode =
-      method === 'consumido' ? 'normal' : isPromoMode ? 'promo' : 'normal';
-
+    const amount = method === 'consumido' ? 0 : product.price;
     const cleanDebtor = debtorName?.trim() || undefined;
     const nextStockVal = Math.max(0, available - 1);
 
@@ -425,15 +372,7 @@ export default function DiletooSalesPage() {
       amount,
       method,
       timestamp: Date.now(),
-      pricingMode,
       debtorName: cleanDebtor,
-      items: [
-        {
-          productId: product.id,
-          productName: product.name,
-          quantity: 1,
-        },
-      ],
     };
 
     setStock((prev) => ({
@@ -469,32 +408,16 @@ export default function DiletooSalesPage() {
       const available = stock[product.id] ?? 0;
       if (available <= 0) return;
       setDebtorInput('');
-      setPendingDraft({ type: 'single', product });
+      setPendingProduct(product);
     });
   };
 
-  const totalSelectedInCombo = useMemo(() => {
-    return Object.values(comboSelection).reduce((acc, val) => acc + val, 0);
-  }, [comboSelection]);
-
-  const handleOpenPendingCombo = () => {
-    if (totalSelectedInCombo !== 3) return;
-    setDebtorInput('');
-    setPendingDraft({ type: 'combo' });
-  };
-
-  const handleConfirmPendingDraft = (e: React.FormEvent) => {
+  const handleConfirmPending = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pendingDraft) return;
+    if (!pendingProduct) return;
     const cleanName = debtorInput.trim() || 'Por cobrar';
-
-    if (pendingDraft.type === 'single' && pendingDraft.product) {
-      executeRegister(pendingDraft.product, 'pendiente', cleanName);
-    } else if (pendingDraft.type === 'combo') {
-      executeRegisterCombo('pendiente', cleanName);
-    }
-
-    setPendingDraft(null);
+    executeRegister(pendingProduct, 'pendiente', cleanName);
+    setPendingProduct(null);
     setDebtorInput('');
   };
 
@@ -535,90 +458,6 @@ export default function DiletooSalesPage() {
     });
   };
 
-  // Lógica para Combo 3 x $10.000
-  const handleOpenComboModal = () => {
-    requireUnlocked(() => {
-      setComboSelection({});
-      setIsComboModalOpen(true);
-    });
-  };
-
-  const handleAdjustComboQty = (product: ProductItem, delta: number) => {
-    const currentQty = comboSelection[product.id] || 0;
-    const available = stock[product.id] ?? 0;
-    const nextQty = currentQty + delta;
-
-    if (nextQty < 0) return;
-    if (delta > 0 && totalSelectedInCombo >= 3) return;
-    if (nextQty > available) return;
-
-    setComboSelection((prev) => ({
-      ...prev,
-      [product.id]: nextQty,
-    }));
-  };
-
-  const executeRegisterCombo = (
-    method: 'efectivo' | 'nequi' | 'pendiente',
-    debtorName?: string
-  ) => {
-    if (totalSelectedInCombo !== 3) return;
-
-    const items: TransactionItem[] = [];
-    PRODUCTS.forEach((p) => {
-      const qty = comboSelection[p.id] || 0;
-      if (qty > 0) {
-        items.push({
-          productId: p.id,
-          productName: p.name,
-          quantity: qty,
-        });
-      }
-    });
-
-    const summaryNames = items
-      .map((i) => `${i.quantity}x ${i.productName.split(' ')[0]}`)
-      .join(' + ');
-
-    const cleanDebtor = debtorName?.trim() || undefined;
-
-    const newTx: Transaction = {
-      id: crypto.randomUUID(),
-      productId: 'combo-3',
-      productName: `Combo 3x$10.000 (${summaryNames})`,
-      amount: PRECIO_COMBO_3,
-      method,
-      timestamp: Date.now(),
-      pricingMode: 'combo',
-      debtorName: cleanDebtor,
-      items,
-    };
-
-    const nextStockMap = { ...stock };
-    items.forEach((item) => {
-      const updatedVal = Math.max(0, (nextStockMap[item.productId] ?? 0) - item.quantity);
-      nextStockMap[item.productId] = updatedVal;
-      void persistStockToSupabase(item.productId, updatedVal);
-    });
-
-    setStock(nextStockMap);
-    setTransactions((prev) => [...prev, newTx]);
-    setLastTxId(newTx.id);
-    setIsComboModalOpen(false);
-    setComboSelection({});
-
-    void persistTxToSupabase(newTx);
-
-    const methodDesc =
-      method === 'efectivo'
-        ? 'en efectivo'
-        : method === 'nequi'
-        ? 'por Nequi'
-        : `por cobrar a ${cleanDebtor || 'cliente'}`;
-
-    triggerToast(`Combo 3x$10.000 registrado ${methodDesc}`);
-  };
-
   // Ajuste manual de stock desde Caja
   const handleManualStockChange = (productId: string, delta: number) => {
     requireUnlocked(() => {
@@ -641,20 +480,13 @@ export default function DiletooSalesPage() {
       const tx = transactions.find((t) => t.id === idToRevert);
       if (!tx) return;
 
-      const updatedStock = { ...stock };
-      if (tx.items && tx.items.length > 0) {
-        tx.items.forEach((item) => {
-          const nextVal = (updatedStock[item.productId] || 0) + item.quantity;
-          updatedStock[item.productId] = nextVal;
-          void persistStockToSupabase(item.productId, nextVal);
-        });
-      } else {
-        const nextVal = (updatedStock[tx.productId] || 0) + 1;
-        updatedStock[tx.productId] = nextVal;
-        void persistStockToSupabase(tx.productId, nextVal);
-      }
+      const nextVal = (stock[tx.productId] || 0) + 1;
+      setStock((prev) => ({
+        ...prev,
+        [tx.productId]: nextVal,
+      }));
+      void persistStockToSupabase(tx.productId, nextVal);
 
-      setStock(updatedStock);
       setTransactions((prev) => prev.filter((t) => t.id !== idToRevert));
       setToastMsg(null);
       setLastTxId(null);
@@ -686,7 +518,11 @@ export default function DiletooSalesPage() {
               ...PRODUCTS.map((p) =>
                 supabase!
                   .from('products')
-                  .update({ stock: p.stockInitial, updated_at: new Date().toISOString() })
+                  .update({
+                    stock: p.stockInitial,
+                    price: p.price,
+                    updated_at: new Date().toISOString(),
+                  })
                   .eq('id', p.id)
               ),
               supabase
@@ -776,13 +612,9 @@ export default function DiletooSalesPage() {
         {currentTab === 'vitrina' && (
           <VitrinaTab
             stock={stock}
-            totalStockDisponible={totalStockDisponible}
             totalEfectivo={totalEfectivo}
             totalNequi={totalNequi}
             totalPendiente={totalPendiente}
-            isPromoMode={isPromoMode}
-            onTogglePromoMode={setIsPromoMode}
-            onOpenComboModal={handleOpenComboModal}
             onRegisterSale={handleRegister}
             onOpenPendingSingle={handleOpenPendingSingle}
             onSelectTab={setCurrentTab}
@@ -846,23 +678,12 @@ export default function DiletooSalesPage() {
       )}
 
       <PendingModal
-        pendingDraft={pendingDraft}
+        pendingProduct={pendingProduct}
         debtorInput={debtorInput}
         recentDebtorNames={recentDebtorNames}
         onChangeDebtorInput={setDebtorInput}
-        onConfirm={handleConfirmPendingDraft}
-        onClose={() => setPendingDraft(null)}
-      />
-
-      <ComboModal
-        isOpen={isComboModalOpen}
-        stock={stock}
-        comboSelection={comboSelection}
-        totalSelectedInCombo={totalSelectedInCombo}
-        onClose={() => setIsComboModalOpen(false)}
-        onAdjustQty={handleAdjustComboQty}
-        onRegisterCombo={(method) => executeRegisterCombo(method)}
-        onOpenPendingCombo={handleOpenPendingCombo}
+        onConfirm={handleConfirmPending}
+        onClose={() => setPendingProduct(null)}
       />
 
       <PinModal

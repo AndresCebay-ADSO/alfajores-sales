@@ -97,16 +97,6 @@ export function HistorialTab({
                         👤 {tx.debtorName}
                       </span>
                     )}
-                    {tx.pricingMode === 'promo' && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-100 text-amber-800">
-                        Promo
-                      </span>
-                    )}
-                    {tx.pricingMode === 'combo' && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-neutral-900 text-white">
-                        Combo 3x10k
-                      </span>
-                    )}
                   </div>
                   <span className="text-[11px] text-neutral-500 font-medium block">
                     {isConsumed

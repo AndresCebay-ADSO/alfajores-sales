@@ -1,16 +1,11 @@
 'use client';
 
 import React from 'react';
-import { PRECIO_COMBO_3, ProductItem } from '@/lib/products';
+import { ProductItem } from '@/lib/products';
 import { formatCOP } from '@/lib/format';
 
-export interface PendingDraft {
-  type: 'single' | 'combo';
-  product?: ProductItem;
-}
-
 interface PendingModalProps {
-  pendingDraft: PendingDraft | null;
+  pendingProduct: ProductItem | null;
   debtorInput: string;
   recentDebtorNames: string[];
   onChangeDebtorInput: (val: string) => void;
@@ -19,14 +14,14 @@ interface PendingModalProps {
 }
 
 export function PendingModal({
-  pendingDraft,
+  pendingProduct,
   debtorInput,
   recentDebtorNames,
   onChangeDebtorInput,
   onConfirm,
   onClose,
 }: PendingModalProps) {
-  if (!pendingDraft) return null;
+  if (!pendingProduct) return null;
 
   return (
     <div className="backdrop" onClick={onClose}>
@@ -44,12 +39,10 @@ export function PendingModal({
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
-                ⏳ Cuenta por Cobrar
+                ⏳ Cuenta por Cobrar · {formatCOP(pendingProduct.price)}
               </p>
               <h2 className="text-lg font-bold text-neutral-900">
-                {pendingDraft.type === 'single' && pendingDraft.product
-                  ? pendingDraft.product.name
-                  : `Combo 3 × ${formatCOP(PRECIO_COMBO_3)}`}
+                {pendingProduct.name}
               </h2>
               <p className="text-xs text-neutral-500 mt-0.5">
                 Se descontará del inventario y quedará pendiente en Caja hasta que te paguen.
