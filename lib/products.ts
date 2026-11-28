@@ -6,6 +6,7 @@ export interface ProductItem {
   images: string[];
   imageFit?: 'contain' | 'cover';
   price: number;
+  promoPrice: number;
   stockInitial: number;
   spec: string;
   colorway: string;
@@ -21,6 +22,12 @@ export const CATEGORIES = [
   { id: 'Red Velvet', label: 'Red Velvet' },
 ] as const;
 
+export const PRECIO_UNITARIO = 3500;
+export const PRECIO_PROMO = 3000;
+export const PRECIO_COMBO_3 = 10000;
+export const COSTO_CAJA_TOTAL = 77500;
+export const UNIDADES_TOTALES_CAJA = 30;
+
 export const PRODUCTS: ProductItem[] = [
   {
     id: 'alfajor-dulce-leche',
@@ -31,7 +38,8 @@ export const PRODUCTS: ProductItem[] = [
       '/images/alfajor-dulce-leche-gemini.jpeg',
     ],
     imageFit: 'cover',
-    price: 3500,
+    price: PRECIO_UNITARIO,
+    promoPrice: PRECIO_PROMO,
     stockInitial: 10,
     spec: 'Caja original: 10 unidades',
     colorway: 'Arequipe artesanal · Cobertura blanca decorada',
@@ -48,7 +56,8 @@ export const PRODUCTS: ProductItem[] = [
       '/images/alfajor-maracuya-gemini.jpeg',
     ],
     imageFit: 'cover',
-    price: 3500,
+    price: PRECIO_UNITARIO,
+    promoPrice: PRECIO_PROMO,
     stockInitial: 10,
     spec: 'Caja original: 10 unidades',
     colorway: 'Reducción de maracuyá · Crema de queso dulce',
@@ -65,7 +74,8 @@ export const PRODUCTS: ProductItem[] = [
       '/images/alfajor-red-velvet-gemini.jpeg',
     ],
     imageFit: 'cover',
-    price: 3500,
+    price: PRECIO_UNITARIO,
+    promoPrice: PRECIO_PROMO,
     stockInitial: 10,
     spec: 'Caja original: 10 unidades',
     colorway: 'Masa carmesí · Cacao fino & crema',
@@ -74,6 +84,3 @@ export const PRODUCTS: ProductItem[] = [
     tags: ['red velvet', 'cacao', 'chocolate', 'especial', 'diletoo'],
   },
 ];
-
-export const COSTO_CAJA_TOTAL = 77500;
-export const UNIDADES_TOTALES_CAJA = 30;

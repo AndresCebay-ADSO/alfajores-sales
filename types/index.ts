@@ -1,35 +1,20 @@
-export interface Alfajor {
-  id: string;
-  nombre: string;
-  sabor: string;
-  descripcion: string;
-  stockInicial: number;
-  precioSugerido: number;
-  colorTheme: {
-    badge: string;
-    border: string;
-    accent: string;
-  };
-  imagen: string;
+export type PaymentMethod = 'efectivo' | 'nequi' | 'consumido';
+export type SalePricingMode = 'normal' | 'promo' | 'combo';
+export type MainTab = 'vitrina' | 'caja' | 'historial';
+
+export interface TransactionItem {
+  productId: string;
+  productName: string;
+  quantity: number;
 }
 
-export interface SaleRecord {
+export interface Transaction {
   id: string;
-  alfajorId: string;
-  nombre: string;
-  precio: number;
-  tipoVenta: 'individual' | 'promo' | 'combo';
+  productId: string;
+  productName: string;
+  amount: number;
+  method: PaymentMethod;
   timestamp: number;
+  pricingMode?: SalePricingMode;
+  items?: TransactionItem[];
 }
-
-export interface AppState {
-  stock: Record<string, number>;
-  caja: number;
-  historial: SaleRecord[];
-}
-
-export const COSTO_INVERSION_TOTAL = 77500; // Costo pagado por la caja de 30 unidades
-export const TOTAL_UNIDADES_VENTA = 24;    // 30 - 6 consumidas
-export const PRECIO_BASE_DEFAULT = 3500;     // Precio unitario por defecto
-export const PRECIO_PROMO_DEFAULT = 3000;    // Precio con descuento
-export const COMBO_3_PRECIO = 10000;         // Combo 3 por $10.000 ($3.333 c/u)
