@@ -1,4 +1,4 @@
-export type PaymentMethod = 'efectivo' | 'nequi' | 'consumido';
+export type PaymentMethod = 'efectivo' | 'nequi' | 'pendiente' | 'consumido';
 export type SalePricingMode = 'normal' | 'promo' | 'combo';
 export type MainTab = 'vitrina' | 'caja' | 'historial';
 
@@ -17,4 +17,5 @@ export interface Transaction {
   timestamp: number;
   pricingMode?: SalePricingMode;
   items?: TransactionItem[];
+  debtorName?: string;
 }

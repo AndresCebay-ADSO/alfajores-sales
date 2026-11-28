@@ -10,7 +10,6 @@ export interface ProductItem {
   stockInitial: number;
   spec: string;
   colorway: string;
-  storeHint: string;
   notes: string;
   tags: string[];
 }
@@ -43,7 +42,6 @@ export const PRODUCTS: ProductItem[] = [
     stockInitial: 10,
     spec: 'Caja original: 10 unidades',
     colorway: 'Arequipe artesanal · Cobertura blanca decorada',
-    storeHint: 'Seriautos La 29 · Oficina',
     notes: 'Alfajor artesanal de masa suave que se deshace en la boca, generosamente relleno de arequipe tradicional con cobertura blanca y finas líneas de chocolate.',
     tags: ['arequipe', 'dulce de leche', 'clasico', 'diletoo'],
   },
@@ -61,7 +59,6 @@ export const PRODUCTS: ProductItem[] = [
     stockInitial: 10,
     spec: 'Caja original: 10 unidades',
     colorway: 'Reducción de maracuyá · Crema de queso dulce',
-    storeHint: 'Seriautos La 29 · Oficina',
     notes: 'El balance ideal entre la acidez cítrica del maracuyá y la suavidad del queso crema dulce estilo cheesecake con cobertura blanca.',
     tags: ['maracuya', 'cheesecake', 'frutal', 'citrico', 'diletoo'],
   },
@@ -79,7 +76,6 @@ export const PRODUCTS: ProductItem[] = [
     stockInitial: 10,
     spec: 'Caja original: 10 unidades',
     colorway: 'Masa carmesí · Cacao fino & crema',
-    storeHint: 'Seriautos La 29 · Oficina',
     notes: 'Inspirado en la pastelería gourmet: masa aterciopelada roja con notas delicadas de cacao, cobertura blanca con crumble carmesí y relleno cremoso.',
     tags: ['red velvet', 'cacao', 'chocolate', 'especial', 'diletoo'],
   },

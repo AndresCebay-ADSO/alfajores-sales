@@ -1,0 +1,44 @@
+name: Supabase Daily Keep-Alive & DB Backup
+
+on:
+  schedule:
+    # Se ejecuta todos los días a las 09:00 UTC (04:00 AM hora Colombia)
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+jobs:
+  keepalive-and-backup:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || 'https://myyogkpwydvkkaatttkd.supabase.co' }}
+      SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_V5EP3qDQ5Yf3A3aI5jMZDQ_jigRAZA7' }}
+      APP_KEEPALIVE_URL: 'https://alfajores-sales.vercel.app/api/keepalive'
+
+    steps:
+      - name: Ping Supabase & Export Daily Snapshot
+        run: |
+          mkdir -p backup
+          TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "Running daily keep-alive at $TIMESTAMP"
+
+          echo "Querying Supabase REST API directly..."
+          curl -sS "${SUPABASE_URL}/rest/v1/products?select=*" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -o backup/products.json
+
+          curl -sS "${SUPABASE_URL}/rest/v1/transactions?select=*&order=created_at.desc" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -o backup/transactions.json
+
+          echo "Pinging Vercel /api/keepalive endpoint..."
+          curl -sS "$APP_KEEPALIVE_URL" -o backup/keepalive-snapshot.json || true
+          cat backup/products.json || true
+
+      - name: Upload Daily Database Snapshot Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-daily-backup-${{ github.run_number }}
+          path: backup/
+          retention-days: 30

@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   PRODUCTS,
-  CATEGORIES,
   COSTO_CAJA_TOTAL,
   UNIDADES_TOTALES_CAJA,
   PRECIO_UNITARIO,
@@ -11,6 +10,7 @@ import {
   PRECIO_COMBO_3,
   ProductItem,
 } from '@/lib/products';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import {
   PaymentMethod,
   SalePricingMode,
@@ -33,16 +33,10 @@ function formatCOP(value?: number): string {
   }).format(value);
 }
 
-function formatCategoryName(str: string): string {
-  if (!str) return '';
-  return str.charAt(0).toUpperCase() + str.slice(1);
-}
-
 export default function DiletooSalesPage() {
   const [mounted, setMounted] = useState(false);
+  const [dbConnected, setDbConnected] = useState(false);
   const [currentTab, setCurrentTab] = useState<MainTab>('vitrina');
-  const [currentCategory, setCurrentCategory] = useState<string>('Todos');
-  const [searchQuery, setSearchQuery] = useState<string>('');
   const [isPromoMode, setIsPromoMode] = useState<boolean>(false);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('todos');
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
@@ -55,20 +49,94 @@ export default function DiletooSalesPage() {
   // Historial de transacciones
   const [transactions, setTransactions] = useState<Transaction[]>([]);
 
-  // Modal de detalle de producto
-  const [activeModalProduct, setActiveModalProduct] = useState<ProductItem | null>(null);
-  const [activeThumbIdx, setActiveThumbIdx] = useState<number>(0);
+  // Feedback visual instantáneo en el botón presionado
+  const [recentActionKey, setRecentActionKey] = useState<string | null>(null);
+  const actionFeedbackTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // Modal de Combo 3 x $10.000
   const [isComboModalOpen, setIsComboModalOpen] = useState<boolean>(false);
   const [comboSelection, setComboSelection] = useState<Record<string, number>>({});
+
+  // Modal de Por Cobrar (Fiado)
+  const [pendingDraft, setPendingDraft] = useState<{
+    type: 'single' | 'combo';
+    product?: ProductItem;
+  } | null>(null);
+  const [debtorInput, setDebtorInput] = useState<string>('');
 
   // Toast para deshacer
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [lastTxId, setLastTxId] = useState<string | null>(null);
   const toastTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Carga de LocalStorage
+  // Sincronización con Supabase
+  const fetchFromSupabase = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const [{ data: prodData, error: prodErr }, { data: txData, error: txErr }] =
+        await Promise.all([
+          supabase.from('products').select('id, stock'),
+          supabase
+            .from('transactions')
+            .select('*')
+            .order('created_at', { ascending: true }),
+        ]);
+
+      if (prodErr || txErr) {
+        console.warn('Supabase fetch warning:', prodErr || txErr);
+        return;
+      }
+
+      setDbConnected(true);
+
+      if (prodData && prodData.length > 0) {
+        const nextStock: Record<string, number> = PRODUCTS.reduce(
+          (acc, p) => ({ ...acc, [p.id]: p.stockInitial }),
+          {}
+        );
+        prodData.forEach((row: { id: string; stock: number }) => {
+          nextStock[row.id] = row.stock;
+        });
+        setStock(nextStock);
+      } else if (prodData && prodData.length === 0) {
+        // Sembrar productos iniciales si la tabla está vacía
+        await supabase.from('products').upsert(
+          PRODUCTS.map((p) => ({
+            id: p.id,
+            name: p.name,
+            category: p.category,
+            stock: p.stockInitial,
+            price: p.price,
+            image_url: p.image,
+            notes: p.notes,
+          }))
+        );
+      }
+
+      if (txData) {
+        const mappedTx: Transaction[] = txData.map((row: Record<string, unknown>) => ({
+          id: String(row.id),
+          productId: String(row.product_id),
+          productName: String(row.product_name),
+          amount: Number(row.amount ?? 0),
+          method: (row.method as PaymentMethod) || 'efectivo',
+          timestamp: row.created_at
+            ? new Date(String(row.created_at)).getTime()
+            : Date.now(),
+          pricingMode: (row.pricing_mode as SalePricingMode) || undefined,
+          debtorName: row.debtor_name ? String(row.debtor_name) : undefined,
+          items: Array.isArray(row.items)
+            ? (row.items as TransactionItem[])
+            : undefined,
+        }));
+        setTransactions(mappedTx);
+      }
+    } catch (err) {
+      console.warn('Error connecting to Supabase:', err);
+    }
+  }, []);
+
+  // Carga inicial (LocalStorage + Supabase + Realtime)
   useEffect(() => {
     setMounted(true);
     try {
@@ -79,9 +147,36 @@ export default function DiletooSalesPage() {
     } catch (e) {
       console.error(e);
     }
-  }, []);
 
-  // Guardado en LocalStorage
+    if (isSupabaseConfigured && supabase) {
+      const client = supabase;
+      fetchFromSupabase();
+
+      const channel = client
+        .channel('diletoo-realtime')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'products' },
+          () => {
+            fetchFromSupabase();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'transactions' },
+          () => {
+            fetchFromSupabase();
+          }
+        )
+        .subscribe();
+
+      return () => {
+        client.removeChannel(channel);
+      };
+    }
+  }, [fetchFromSupabase]);
+
+  // Guardado de respaldo en LocalStorage
   useEffect(() => {
     if (mounted) {
       try {
@@ -92,6 +187,52 @@ export default function DiletooSalesPage() {
       }
     }
   }, [stock, transactions, mounted]);
+
+  // Helpers para persistir en Supabase sin bloquear la UI
+  const persistStockToSupabase = async (productId: string, newStockVal: number) => {
+    if (!supabase) return;
+    try {
+      await supabase
+        .from('products')
+        .update({ stock: newStockVal, updated_at: new Date().toISOString() })
+        .eq('id', productId);
+    } catch (e) {
+      console.warn('Error updating stock in Supabase:', e);
+    }
+  };
+
+  const persistTxToSupabase = async (tx: Transaction) => {
+    if (!supabase) return;
+    try {
+      const { error } = await supabase.from('transactions').insert({
+        id: tx.id,
+        product_id: tx.productId,
+        product_name: tx.productName,
+        amount: tx.amount,
+        method: tx.method,
+        pricing_mode: tx.pricingMode || 'normal',
+        debtor_name: tx.debtorName || null,
+        items: tx.items || null,
+        created_at: new Date(tx.timestamp).toISOString(),
+      });
+
+      // Fallback por si la tabla en Supabase fue creada con el schema antiguo sin las columnas nuevas
+      if (error) {
+        const fallbackProductId =
+          tx.items && tx.items.length > 0 ? tx.items[0].productId : tx.productId;
+        await supabase.from('transactions').insert({
+          id: tx.id,
+          product_id: fallbackProductId,
+          product_name: tx.productName,
+          amount: tx.amount,
+          method: tx.method === 'pendiente' ? 'efectivo' : tx.method,
+          created_at: new Date(tx.timestamp).toISOString(),
+        });
+      }
+    } catch (e) {
+      console.warn('Error inserting transaction in Supabase:', e);
+    }
+  };
 
   // Cantidad de unidades de una transacción (1 individual o 3 en combo)
   const getTxUnits = (tx: Transaction): number => {
@@ -113,6 +254,14 @@ export default function DiletooSalesPage() {
       .filter((t) => t.method === 'nequi')
       .reduce((sum, t) => sum + t.amount, 0);
   }, [transactions]);
+
+  const pendingTransactions = useMemo(() => {
+    return transactions.filter((t) => t.method === 'pendiente');
+  }, [transactions]);
+
+  const totalPendiente = useMemo(() => {
+    return pendingTransactions.reduce((sum, t) => sum + t.amount, 0);
+  }, [pendingTransactions]);
 
   const countEfectivo = useMemo(() => {
     return transactions.filter((t) => t.method === 'efectivo').length;
@@ -140,6 +289,14 @@ export default function DiletooSalesPage() {
     return Object.values(stock).reduce((sum, val) => sum + val, 0);
   }, [stock]);
 
+  // Nombres recientes de personas para selección rápida en "Por cobrar"
+  const recentDebtorNames = useMemo(() => {
+    const names = transactions
+      .map((t) => t.debtorName?.trim())
+      .filter((n): n is string => Boolean(n));
+    return Array.from(new Set(names)).slice(-6);
+  }, [transactions]);
+
   // Métricas de Inversión y Ganancia
   const porcentajeRecuperado = useMemo(() => {
     return Math.min(100, Math.round((totalRecaudado / COSTO_CAJA_TOTAL) * 100));
@@ -150,7 +307,8 @@ export default function DiletooSalesPage() {
   const faltanteInversion = Math.max(0, COSTO_CAJA_TOTAL - totalRecaudado);
   const unidadesParaEquilibrio = Math.ceil(faltanteInversion / PRECIO_UNITARIO);
   const valorStockRestante = totalStockDisponible * PRECIO_UNITARIO;
-  const gananciaProyectadaTotal = totalRecaudado + valorStockRestante - COSTO_CAJA_TOTAL;
+  const gananciaProyectadaTotal =
+    totalRecaudado + totalPendiente + valorStockRestante - COSTO_CAJA_TOTAL;
 
   // Estadísticas por sabor
   const statsByProduct = useMemo(() => {
@@ -170,7 +328,11 @@ export default function DiletooSalesPage() {
             map[item.productId].consumed += item.quantity;
           } else {
             map[item.productId].sold += item.quantity;
-            map[item.productId].revenue += Math.round((tx.amount * item.quantity) / totalUnitsInTx);
+            if (tx.method !== 'pendiente') {
+              map[item.productId].revenue += Math.round(
+                (tx.amount * item.quantity) / totalUnitsInTx
+              );
+            }
           }
         });
       } else if (map[tx.productId]) {
@@ -178,7 +340,9 @@ export default function DiletooSalesPage() {
           map[tx.productId].consumed += 1;
         } else {
           map[tx.productId].sold += 1;
-          map[tx.productId].revenue += tx.amount;
+          if (tx.method !== 'pendiente') {
+            map[tx.productId].revenue += tx.amount;
+          }
         }
       }
     });
@@ -194,8 +358,20 @@ export default function DiletooSalesPage() {
     }, 4500);
   };
 
+  const triggerButtonFeedback = (key: string) => {
+    setRecentActionKey(key);
+    if (actionFeedbackTimerRef.current) clearTimeout(actionFeedbackTimerRef.current);
+    actionFeedbackTimerRef.current = setTimeout(() => {
+      setRecentActionKey(null);
+    }, 1100);
+  };
+
   // Registrar transacción individual
-  const handleRegister = (product: ProductItem, method: PaymentMethod) => {
+  const handleRegister = (
+    product: ProductItem,
+    method: PaymentMethod,
+    debtorName?: string
+  ) => {
     const available = stock[product.id] ?? 0;
     if (available <= 0) {
       alert(`El sabor ${product.name} se encuentra agotado.`);
@@ -207,6 +383,9 @@ export default function DiletooSalesPage() {
     const pricingMode: SalePricingMode =
       method === 'consumido' ? 'normal' : isPromoMode ? 'promo' : 'normal';
 
+    const cleanDebtor = debtorName?.trim() || undefined;
+    const nextStockVal = Math.max(0, available - 1);
+
     const newTx: Transaction = {
       id: crypto.randomUUID(),
       productId: product.id,
@@ -215,6 +394,7 @@ export default function DiletooSalesPage() {
       method,
       timestamp: Date.now(),
       pricingMode,
+      debtorName: cleanDebtor,
       items: [
         {
           productId: product.id,
@@ -226,23 +406,89 @@ export default function DiletooSalesPage() {
 
     setStock((prev) => ({
       ...prev,
-      [product.id]: Math.max(0, (prev[product.id] ?? 0) - 1),
+      [product.id]: nextStockVal,
     }));
 
     setTransactions((prev) => [...prev, newTx]);
     setLastTxId(newTx.id);
+    triggerButtonFeedback(`${product.id}-${method}`);
+
+    void persistStockToSupabase(product.id, nextStockVal);
+    void persistTxToSupabase(newTx);
 
     const methodDesc =
       method === 'efectivo'
         ? `en efectivo (${formatCOP(amount)})`
         : method === 'nequi'
         ? `por Nequi (${formatCOP(amount)})`
+        : method === 'pendiente'
+        ? `por cobrar a ${cleanDebtor || 'cliente'} (${formatCOP(amount)})`
         : 'como consumo interno';
     triggerToast(`${product.name} registrado ${methodDesc}`);
+  };
 
-    if (activeModalProduct) {
-      setActiveModalProduct(null);
+  // Abrir modal para anotar "Por cobrar"
+  const handleOpenPendingSingle = (product: ProductItem) => {
+    const available = stock[product.id] ?? 0;
+    if (available <= 0) return;
+    setDebtorInput('');
+    setPendingDraft({ type: 'single', product });
+  };
+
+  const handleOpenPendingCombo = () => {
+    if (totalSelectedInCombo !== 3) return;
+    setDebtorInput('');
+    setPendingDraft({ type: 'combo' });
+  };
+
+  const handleConfirmPendingDraft = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingDraft) return;
+    const cleanName = debtorInput.trim() || 'Por cobrar';
+
+    if (pendingDraft.type === 'single' && pendingDraft.product) {
+      handleRegister(pendingDraft.product, 'pendiente', cleanName);
+    } else if (pendingDraft.type === 'combo') {
+      handleRegisterCombo('pendiente', cleanName);
     }
+
+    setPendingDraft(null);
+    setDebtorInput('');
+  };
+
+  // Marcar una cuenta pendiente como pagada en Efectivo o Nequi
+  const handleSettlePending = async (txId: string, paidMethod: 'efectivo' | 'nequi') => {
+    const targetTx = transactions.find((t) => t.id === txId);
+    if (!targetTx) return;
+
+    setTransactions((prev) =>
+      prev.map((t) =>
+        t.id === txId
+          ? {
+              ...t,
+              method: paidMethod,
+            }
+          : t
+      )
+    );
+
+    if (supabase) {
+      try {
+        await supabase
+          .from('transactions')
+          .update({ method: paidMethod })
+          .eq('id', txId);
+      } catch (e) {
+        console.warn('Error updating settled transaction in Supabase:', e);
+      }
+    }
+
+    const who = targetTx.debtorName ? ` de ${targetTx.debtorName}` : '';
+    triggerToast(
+      `Pago${who} (${formatCOP(targetTx.amount)}) recibido en ${
+        paidMethod === 'efectivo' ? 'Efectivo' : 'Nequi'
+      }`
+    );
   };
 
   // Lógica para Combo 3 x $10.000
@@ -270,7 +516,10 @@ export default function DiletooSalesPage() {
     }));
   };
 
-  const handleRegisterCombo = (method: 'efectivo' | 'nequi') => {
+  const handleRegisterCombo = (
+    method: 'efectivo' | 'nequi' | 'pendiente',
+    debtorName?: string
+  ) => {
     if (totalSelectedInCombo !== 3) return;
 
     const items: TransactionItem[] = [];
@@ -289,6 +538,8 @@ export default function DiletooSalesPage() {
       .map((i) => `${i.quantity}x ${i.productName.split(' ')[0]}`)
       .join(' + ');
 
+    const cleanDebtor = debtorName?.trim() || undefined;
+
     const newTx: Transaction = {
       id: crypto.randomUUID(),
       productId: 'combo-3',
@@ -297,69 +548,106 @@ export default function DiletooSalesPage() {
       method,
       timestamp: Date.now(),
       pricingMode: 'combo',
+      debtorName: cleanDebtor,
       items,
     };
 
-    setStock((prev) => {
-      const updated = { ...prev };
-      items.forEach((item) => {
-        updated[item.productId] = Math.max(0, (updated[item.productId] ?? 0) - item.quantity);
-      });
-      return updated;
+    const nextStockMap = { ...stock };
+    items.forEach((item) => {
+      const updatedVal = Math.max(0, (nextStockMap[item.productId] ?? 0) - item.quantity);
+      nextStockMap[item.productId] = updatedVal;
+      void persistStockToSupabase(item.productId, updatedVal);
     });
 
+    setStock(nextStockMap);
     setTransactions((prev) => [...prev, newTx]);
     setLastTxId(newTx.id);
     setIsComboModalOpen(false);
     setComboSelection({});
 
-    triggerToast(
-      `Combo 3x$10.000 registrado ${method === 'efectivo' ? 'en efectivo' : 'por Nequi'}`
-    );
+    void persistTxToSupabase(newTx);
+
+    const methodDesc =
+      method === 'efectivo'
+        ? 'en efectivo'
+        : method === 'nequi'
+        ? 'por Nequi'
+        : `por cobrar a ${cleanDebtor || 'cliente'}`;
+
+    triggerToast(`Combo 3x$10.000 registrado ${methodDesc}`);
   };
 
   // Ajuste manual de stock desde Caja
   const handleManualStockChange = (productId: string, delta: number) => {
-    setStock((prev) => {
-      const current = prev[productId] ?? 0;
-      const next = Math.max(0, current + delta);
-      return {
-        ...prev,
-        [productId]: next,
-      };
-    });
+    const current = stock[productId] ?? 0;
+    const next = Math.max(0, current + delta);
+    setStock((prev) => ({
+      ...prev,
+      [productId]: next,
+    }));
+    void persistStockToSupabase(productId, next);
   };
 
   // Deshacer / Anular transacción
-  const handleUndo = (txIdToUndo?: string) => {
+  const handleUndo = async (txIdToUndo?: string) => {
     const idToRevert = txIdToUndo || lastTxId;
     if (!idToRevert) return;
 
     const tx = transactions.find((t) => t.id === idToRevert);
     if (!tx) return;
 
-    setStock((prev) => {
-      const updated = { ...prev };
-      if (tx.items && tx.items.length > 0) {
-        tx.items.forEach((item) => {
-          updated[item.productId] = (updated[item.productId] || 0) + item.quantity;
-        });
-      } else {
-        updated[tx.productId] = (updated[tx.productId] || 0) + 1;
-      }
-      return updated;
-    });
+    const updatedStock = { ...stock };
+    if (tx.items && tx.items.length > 0) {
+      tx.items.forEach((item) => {
+        const nextVal = (updatedStock[item.productId] || 0) + item.quantity;
+        updatedStock[item.productId] = nextVal;
+        void persistStockToSupabase(item.productId, nextVal);
+      });
+    } else {
+      const nextVal = (updatedStock[tx.productId] || 0) + 1;
+      updatedStock[tx.productId] = nextVal;
+      void persistStockToSupabase(tx.productId, nextVal);
+    }
 
+    setStock(updatedStock);
     setTransactions((prev) => prev.filter((t) => t.id !== idToRevert));
     setToastMsg(null);
     setLastTxId(null);
+
+    if (supabase) {
+      try {
+        await supabase.from('transactions').delete().eq('id', idToRevert);
+      } catch (e) {
+        console.warn('Error deleting transaction in Supabase:', e);
+      }
+    }
   };
 
-  const handleResetInitial = () => {
+  const handleResetInitial = async () => {
     if (window.confirm('¿Restaurar inventario a 10 unidades por sabor y reiniciar caja?')) {
-      setStock(PRODUCTS.reduce((acc, p) => ({ ...acc, [p.id]: p.stockInitial }), {}));
+      const resetMap = PRODUCTS.reduce(
+        (acc, p) => ({ ...acc, [p.id]: p.stockInitial }),
+        {} as Record<string, number>
+      );
+      setStock(resetMap);
       setTransactions([]);
       setToastMsg(null);
+
+      if (supabase) {
+        try {
+          await Promise.all([
+            ...PRODUCTS.map((p) =>
+              supabase!
+                .from('products')
+                .update({ stock: p.stockInitial, updated_at: new Date().toISOString() })
+                .eq('id', p.id)
+            ),
+            supabase.from('transactions').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
+          ]);
+        } catch (e) {
+          console.warn('Error resetting Supabase data:', e);
+        }
+      }
     }
   };
 
@@ -369,8 +657,13 @@ export default function DiletooSalesPage() {
       return `• ${p.name}: ${stock[p.id] ?? 0} disp. (${st.sold} vendidos)`;
     }).join('\n');
 
+    const pendingLine =
+      totalPendiente > 0
+        ? `⏳ Por cobrar (${pendingTransactions.length}): ${formatCOP(totalPendiente)}\n`
+        : '';
+
     const estadoInversion = inversionRecuperada
-      ? `Ganancia neta: +${formatCOP(balanceInversion)}`
+      ? `Ganancia neta en caja: +${formatCOP(balanceInversion)}`
       : `Por recuperar de inversión (${formatCOP(COSTO_CAJA_TOTAL)}): ${formatCOP(faltanteInversion)}`;
 
     return (
@@ -378,8 +671,9 @@ export default function DiletooSalesPage() {
       `💵 Efectivo en caja: ${formatCOP(totalEfectivo)}\n` +
       `📱 Nequi: ${formatCOP(totalNequi)}\n` +
       `💰 *Total recaudado: ${formatCOP(totalRecaudado)}*\n` +
+      pendingLine +
       `📈 ${estadoInversion}\n\n` +
-      `📦 Unidades vendidas: ${unidadesVendidas}\n` +
+      `📦 Unidades salidas (ventas/fiados): ${unidadesVendidas}\n` +
       `🎁 Consumo interno: ${unidadesConsumidas}\n\n` +
       `*Inventario disponible (${totalStockDisponible} de ${UNIDADES_TOTALES_CAJA}):*\n${breakdownStock}`
     );
@@ -400,21 +694,6 @@ export default function DiletooSalesPage() {
     }
   };
 
-  const filteredProducts = useMemo(() => {
-    return PRODUCTS.filter((p) => {
-      const matchesCat =
-        currentCategory === 'Todos' ||
-        p.category.toLowerCase() === currentCategory.toLowerCase();
-      const cleanSearch = searchQuery.toLowerCase().trim();
-      const matchesSearch =
-        !cleanSearch ||
-        p.name.toLowerCase().includes(cleanSearch) ||
-        p.notes.toLowerCase().includes(cleanSearch) ||
-        p.tags.some((t) => t.includes(cleanSearch));
-      return matchesCat && matchesSearch;
-    });
-  }, [currentCategory, searchQuery]);
-
   const filteredTransactions = useMemo(() => {
     const list = transactions.slice().reverse();
     if (historyFilter === 'todos') return list;
@@ -434,6 +713,7 @@ export default function DiletooSalesPage() {
             <img
               src="/logo.jpeg"
               alt="Diletoo"
+              draggable={false}
               style={{
                 width: '28px',
                 height: '28px',
@@ -445,6 +725,25 @@ export default function DiletooSalesPage() {
             <h1 className="page-title">Diletoo</h1>
             <span className="subtle-count" id="items-counter">
               {totalStockDisponible} disponibles
+            </span>
+            <span
+              className={`ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                dbConnected
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-neutral-100 text-neutral-500 border-neutral-200'
+              }`}
+              title={
+                dbConnected
+                  ? 'Sincronizado en tiempo real con Supabase'
+                  : 'Guardando localmente en este dispositivo'
+              }
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  dbConnected ? 'bg-emerald-500' : 'bg-neutral-400'
+                }`}
+              />
+              {dbConnected ? 'Nube' : 'Local'}
             </span>
           </div>
 
@@ -464,6 +763,15 @@ export default function DiletooSalesPage() {
                   {formatCOP(totalNequi)}
                 </strong>
               </span>
+              {totalPendiente > 0 && (
+                <>
+                  <span className="text-neutral-300">·</span>
+                  <span className="text-amber-700">
+                    Por cobrar:{' '}
+                    <strong className="font-semibold">{formatCOP(totalPendiente)}</strong>
+                  </span>
+                </>
+              )}
             </div>
 
             {/* Selector Segmentado: Vitrina / Caja / Historial */}
@@ -483,6 +791,12 @@ export default function DiletooSalesPage() {
                 role="tab"
               >
                 Caja <span className="seg-num">{formatCOP(totalRecaudado)}</span>
+                {pendingTransactions.length > 0 && (
+                  <span
+                    className="ml-1 w-2 h-2 rounded-full bg-amber-500 inline-block"
+                    title="Cuentas por cobrar pendientes"
+                  />
+                )}
               </button>
               <button
                 type="button"
@@ -495,62 +809,6 @@ export default function DiletooSalesPage() {
             </div>
           </div>
         </div>
-
-        {/* BUSCADOR Y PASTILLAS DE CATEGORÍA (Solo en Vitrina) */}
-        {currentTab === 'vitrina' && (
-          <div className="filter-bar">
-            <div className="search-box">
-              <svg
-                className="search-svg"
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
-              <input
-                type="search"
-                id="search-input"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="minimal-search"
-                placeholder="Buscar sabor..."
-                autoComplete="off"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="clear-btn"
-                  aria-label="Limpiar"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-
-            <nav className="pills-nav" id="category-strip" aria-label="Categorías">
-              {CATEGORIES.map((cat) => {
-                const isActive = currentCategory === cat.id;
-                const label = formatCategoryName(cat.label);
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setCurrentCategory(cat.id)}
-                    className={`cat-pill ${isActive ? 'active' : ''}`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-        )}
       </header>
 
       {/* CONTENIDO PRINCIPAL */}
@@ -561,13 +819,13 @@ export default function DiletooSalesPage() {
             <div className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-neutral-200">
               <div>
                 <p className="text-xs uppercase tracking-wider font-semibold text-neutral-400">
-                  Punto de Venta · Seriautos La 29
+                  Vitrina · Punto de Venta
                 </p>
                 <p className="text-sm text-neutral-600 mt-0.5">
-                  Registra ventas al instante en efectivo, Nequi o combos
+                  Toca el método de pago para descontar del inventario al instante
                 </p>
                 {/* Subresumen en móvil */}
-                <div className="flex sm:hidden items-center gap-3 text-xs text-neutral-500 font-medium mt-2">
+                <div className="flex flex-wrap sm:hidden items-center gap-x-3 gap-y-1 text-xs text-neutral-500 font-medium mt-2">
                   <span>
                     Efectivo:{' '}
                     <strong className="text-neutral-900">{formatCOP(totalEfectivo)}</strong>
@@ -576,6 +834,18 @@ export default function DiletooSalesPage() {
                   <span>
                     Nequi: <strong className="text-neutral-900">{formatCOP(totalNequi)}</strong>
                   </span>
+                  {totalPendiente > 0 && (
+                    <>
+                      <span className="text-neutral-300">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setCurrentTab('caja')}
+                        className="text-amber-700 underline font-semibold"
+                      >
+                        Por cobrar: {formatCOP(totalPendiente)}
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -617,178 +887,172 @@ export default function DiletooSalesPage() {
               </div>
             </div>
 
-            {/* Grid Minimalista */}
-            {filteredProducts.length === 0 ? (
-              <div className="minimal-empty border border-dashed border-neutral-200 rounded-2xl">
-                <p className="empty-title">No encontramos ese sabor</p>
-                <p className="empty-sub">
-                  Intenta limpiar el filtro de búsqueda o cambiar de categoría.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setCurrentCategory('Todos');
-                  }}
-                  className="pill-outline-btn"
-                >
-                  Ver todos los sabores
-                </button>
-              </div>
-            ) : (
-              <section id="product-grid" className="minimal-grid">
-                {filteredProducts.map((product) => {
-                  const available = stock[product.id] ?? 0;
-                  const isOut = available <= 0;
-                  const isLow = available > 0 && available <= 3;
-                  const gallery =
-                    product.images && product.images.length > 0
-                      ? product.images
-                      : [product.image];
-                  const hasMultiple = gallery.length > 1;
-                  const displayPrice = isPromoMode ? product.promoPrice : product.price;
+            {/* Grid Minimalista de los 3 sabores */}
+            <section id="product-grid" className="minimal-grid">
+              {PRODUCTS.map((product) => {
+                const available = stock[product.id] ?? 0;
+                const isOut = available <= 0;
+                const isLow = available > 0 && available <= 3;
+                const displayPrice = isPromoMode ? product.promoPrice : product.price;
 
-                  return (
-                    <article key={product.id} className="item-card">
-                      {/* Foto con modal */}
-                      <div
-                        className="item-photo-wrap"
-                        onClick={() => {
-                          setActiveModalProduct(product);
-                          setActiveThumbIdx(0);
-                        }}
-                        title="Ver detalles"
-                      >
-                        <div className="item-carousel">
-                          {gallery.map((src, idx) => (
-                            <div key={idx} className="item-slide">
-                              <img
-                                src={src}
-                                alt={`${product.name} - foto ${idx + 1}`}
-                                loading="lazy"
-                                className="item-photo"
-                              />
-                            </div>
-                          ))}
-                        </div>
+                const cashJustClicked = recentActionKey === `${product.id}-efectivo`;
+                const nequiJustClicked = recentActionKey === `${product.id}-nequi`;
+                const pendingJustClicked = recentActionKey === `${product.id}-pendiente`;
+                const consumedJustClicked = recentActionKey === `${product.id}-consumido`;
 
-                        {hasMultiple && (
-                          <div className="card-dots" aria-hidden="true">
-                            {gallery.map((_, i) => (
-                              <span
-                                key={i}
-                                className={`card-dot ${i === 0 ? 'active' : ''}`}
-                              ></span>
-                            ))}
-                          </div>
-                        )}
+                return (
+                  <article key={product.id} className="item-card">
+                    {/* Foto fija */}
+                    <div className="item-photo-wrap">
+                      <img
+                        src={product.image}
+                        alt={product.name}
+                        loading="lazy"
+                        draggable={false}
+                        className="item-photo select-none"
+                      />
 
-                        <span
-                          className={`stock-badge-live ${
-                            isOut
-                              ? '!text-red-700 !border-red-200 !bg-red-50/95'
-                              : isLow
-                              ? '!text-amber-800 !border-amber-200 !bg-amber-50/95'
-                              : ''
-                          }`}
-                        >
-                          {isOut
-                            ? 'Agotado'
+                      <span
+                        className={`stock-badge-live ${
+                          isOut
+                            ? '!text-red-700 !border-red-200 !bg-red-50/95'
                             : isLow
-                            ? `¡Últimos ${available}!`
-                            : `${available} disponibles`}
-                        </span>
-                      </div>
-
-                      {/* Metadata */}
-                      <div
-                        className="item-info"
-                        onClick={() => {
-                          setActiveModalProduct(product);
-                          setActiveThumbIdx(0);
-                        }}
+                            ? '!text-amber-800 !border-amber-200 !bg-amber-50/95'
+                            : ''
+                        }`}
                       >
-                        <h2 className="item-name">{product.name}</h2>
-                        <p className="item-meta">{product.notes}</p>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          <p className="item-price">{formatCOP(displayPrice)}</p>
-                          {isPromoMode && (
-                            <>
-                              <span className="text-xs text-neutral-400 line-through">
-                                {formatCOP(product.price)}
-                              </span>
-                              <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                                Promo
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
+                        {isOut
+                          ? 'Agotado'
+                          : isLow
+                          ? `¡Últimos ${available}!`
+                          : `${available} disponibles`}
+                      </span>
+                    </div>
 
-                      {/* Acciones de venta */}
-                      <div className="card-action-grid">
-                        <button
-                          type="button"
-                          disabled={isOut}
-                          onClick={() => handleRegister(product, 'efectivo')}
-                          className="btn-pay-cash"
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.8"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="shrink-0"
-                            aria-hidden="true"
-                          >
-                            <rect width="20" height="12" x="2" y="6" rx="2" />
-                            <circle cx="12" cy="12" r="2" />
-                            <path d="M6 12h.01M18 12h.01" />
-                          </svg>
-                          <span>Efectivo</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isOut}
-                          onClick={() => handleRegister(product, 'nequi')}
-                          className="btn-pay-nequi"
-                        >
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.8"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            className="shrink-0"
-                            aria-hidden="true"
-                          >
-                            <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
-                            <path d="M12 18h.01" />
-                          </svg>
-                          <span>Nequi</span>
-                        </button>
+                    {/* Metadata */}
+                    <div className="item-info">
+                      <h2 className="item-name">{product.name}</h2>
+                      <div className="flex items-center gap-2 mt-0.5">
+                        <p className="item-price">{formatCOP(displayPrice)}</p>
+                        {isPromoMode && (
+                          <>
+                            <span className="text-xs text-neutral-400 line-through">
+                              {formatCOP(product.price)}
+                            </span>
+                            <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                              Promo
+                            </span>
+                          </>
+                        )}
                       </div>
+                    </div>
+
+                    {/* Acciones principales de venta: Efectivo y Nequi */}
+                    <div className="card-action-grid">
+                      <button
+                        type="button"
+                        disabled={isOut}
+                        onClick={() => handleRegister(product, 'efectivo')}
+                        className={`btn-pay-cash ${
+                          cashJustClicked
+                            ? '!bg-emerald-600 !border-emerald-600 !text-white'
+                            : ''
+                        }`}
+                      >
+                        {cashJustClicked ? (
+                          <span>✓ Efectivo</span>
+                        ) : (
+                          <>
+                            <svg
+                              width="15"
+                              height="15"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="shrink-0"
+                              aria-hidden="true"
+                            >
+                              <rect width="20" height="12" x="2" y="6" rx="2" />
+                              <circle cx="12" cy="12" r="2" />
+                              <path d="M6 12h.01M18 12h.01" />
+                            </svg>
+                            <span>Efectivo</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isOut}
+                        onClick={() => handleRegister(product, 'nequi')}
+                        className={`btn-pay-nequi ${
+                          nequiJustClicked
+                            ? '!bg-emerald-600 !border-emerald-600 !text-white'
+                            : ''
+                        }`}
+                      >
+                        {nequiJustClicked ? (
+                          <span>✓ Nequi</span>
+                        ) : (
+                          <>
+                            <svg
+                              width="15"
+                              height="15"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="shrink-0"
+                              aria-hidden="true"
+                            >
+                              <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
+                              <path d="M12 18h.01" />
+                            </svg>
+                            <span>Nequi</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Acciones secundarias: Por cobrar (Fiado) y Consumo interno */}
+                    <div className="mt-1.5 flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isOut}
+                        onClick={() => handleOpenPendingSingle(product)}
+                        className={`flex-1 h-7 rounded-md text-xs font-medium transition-colors ${
+                          pendingJustClicked
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'text-amber-700 hover:bg-amber-50'
+                        } disabled:opacity-30 disabled:cursor-not-allowed`}
+                      >
+                        {pendingJustClicked ? '✓ Anotado' : '⏳ Por cobrar'}
+                      </button>
+
+                      <span className="text-neutral-200 text-xs select-none">|</span>
 
                       <button
                         type="button"
                         disabled={isOut}
                         onClick={() => handleRegister(product, 'consumido')}
-                        className="btn-consume-subtle"
+                        className={`flex-1 h-7 rounded-md text-xs transition-colors ${
+                          consumedJustClicked
+                            ? 'bg-neutral-100 text-neutral-900 font-medium'
+                            : 'text-neutral-400 hover:text-neutral-700 hover:bg-neutral-50'
+                        } disabled:opacity-30 disabled:cursor-not-allowed`}
                       >
-                        Consumo interno
+                        {consumedJustClicked ? '✓ Registrado' : 'Consumo interno'}
                       </button>
-                    </article>
-                  );
-                })}
-              </section>
-            )}
+                    </div>
+                  </article>
+                );
+              })}
+            </section>
           </>
         )}
 
@@ -801,7 +1065,7 @@ export default function DiletooSalesPage() {
                   Cuadre de Caja e Inventario
                 </h2>
                 <p className="text-xs text-neutral-500 mt-0.5">
-                  Control de ingresos, retorno de inversión ({formatCOP(COSTO_CAJA_TOTAL)}) y stock por sabor.
+                  Control de ingresos, cuentas por cobrar, retorno de inversión ({formatCOP(COSTO_CAJA_TOTAL)}) y stock.
                 </p>
               </div>
               <span className="inline-flex items-center self-start sm:self-auto px-2.5 py-1 rounded-full text-xs font-medium bg-neutral-100 text-neutral-700 border border-neutral-200">
@@ -819,7 +1083,7 @@ export default function DiletooSalesPage() {
                   {formatCOP(totalEfectivo)}
                 </span>
                 <span className="text-[11px] text-neutral-400 mt-0.5 block">
-                  En caja física · {countEfectivo} {countEfectivo === 1 ? 'venta' : 'ventas'}
+                  En caja física · {countEfectivo} {countEfectivo === 1 ? 'cobro' : 'cobros'}
                 </span>
               </div>
 
@@ -831,7 +1095,7 @@ export default function DiletooSalesPage() {
                   {formatCOP(totalNequi)}
                 </span>
                 <span className="text-[11px] text-neutral-400 mt-0.5 block">
-                  Transferencias · {countNequi} {countNequi === 1 ? 'venta' : 'ventas'}
+                  Transferencias · {countNequi} {countNequi === 1 ? 'cobro' : 'cobros'}
                 </span>
               </div>
 
@@ -843,10 +1107,83 @@ export default function DiletooSalesPage() {
                   {formatCOP(totalRecaudado)}
                 </span>
                 <span className="text-[11px] text-neutral-400 mt-0.5 block">
-                  {unidadesVendidas} alfajores vendidos
+                  {unidadesVendidas} alfajores salidos
+                  {totalPendiente > 0 ? ` (+${formatCOP(totalPendiente)} por cobrar)` : ''}
                 </span>
               </div>
             </div>
+
+            {/* CUENTAS POR COBRAR (FIADOS PENDIENTES) */}
+            {pendingTransactions.length > 0 && (
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 shadow-sm space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-amber-950 flex items-center gap-1.5">
+                      <span>⏳ Cuentas por Cobrar ({pendingTransactions.length})</span>
+                    </h3>
+                    <p className="text-xs text-amber-800">
+                      Cuando te paguen, toca Efectivo o Nequi para sumarlo a la caja inmediatamente.
+                    </p>
+                  </div>
+                  <span className="text-base font-bold text-amber-950">
+                    {formatCOP(totalPendiente)}
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {pendingTransactions.map((tx) => (
+                    <div
+                      key={tx.id}
+                      className="bg-white border border-amber-200/80 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold text-xs">
+                            {tx.debtorName || 'Por cobrar'}
+                          </span>
+                          <strong className="text-neutral-900 text-sm">
+                            {formatCOP(tx.amount)}
+                          </strong>
+                        </div>
+                        <p className="text-neutral-600 mt-1">
+                          {tx.productName} ·{' '}
+                          <span className="text-neutral-400">
+                            {new Date(tx.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSettlePending(tx.id, 'efectivo')}
+                          className="px-2.5 py-1.5 rounded-md bg-neutral-900 hover:bg-neutral-800 text-white font-medium text-xs transition-colors"
+                        >
+                          Cobrar Efectivo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSettlePending(tx.id, 'nequi')}
+                          className="px-2.5 py-1.5 rounded-md bg-white hover:bg-neutral-50 text-neutral-900 border border-neutral-300 font-medium text-xs transition-colors"
+                        >
+                          Cobrar Nequi
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUndo(tx.id)}
+                          className="px-2 py-1.5 text-neutral-400 hover:text-red-600 underline text-xs"
+                        >
+                          Anular
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Tarjeta de Retorno de Inversión y Ganancia */}
             <div className="bg-white border border-neutral-200 rounded-xl p-4 shadow-sm space-y-3">
@@ -884,7 +1221,7 @@ export default function DiletooSalesPage() {
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-neutral-100 text-xs">
                 <div>
-                  <span className="text-neutral-500 block">Balance actual</span>
+                  <span className="text-neutral-500 block">Balance en caja</span>
                   <strong
                     className={`font-semibold text-sm ${
                       inversionRecuperada ? 'text-emerald-700' : 'text-neutral-900'
@@ -925,7 +1262,7 @@ export default function DiletooSalesPage() {
                 </strong>
               </div>
               <div>
-                <span className="text-neutral-500 block">Vendidos</span>
+                <span className="text-neutral-500 block">Vendidos / Fiados</span>
                 <strong className="text-neutral-900 font-semibold text-sm">
                   {unidadesVendidas} unidades
                 </strong>
@@ -975,6 +1312,7 @@ export default function DiletooSalesPage() {
                         <img
                           src={product.image}
                           alt={product.name}
+                          draggable={false}
                           className="w-11 h-11 rounded-lg object-cover border border-neutral-200 shrink-0"
                         />
                         <div>
@@ -982,7 +1320,7 @@ export default function DiletooSalesPage() {
                             {product.name}
                           </p>
                           <p className="text-xs text-neutral-500">
-                            {pStats.sold} vendidos ({formatCOP(pStats.revenue)}) ·{' '}
+                            {pStats.sold} salidos ({formatCOP(pStats.revenue)} cobrados) ·{' '}
                             {pStats.consumed} consumo
                           </p>
                         </div>
@@ -1059,7 +1397,7 @@ export default function DiletooSalesPage() {
               <div>
                 <h2 className="text-lg font-bold text-neutral-900">Historial de Movimientos</h2>
                 <p className="text-xs text-neutral-500">
-                  Registro cronológico con opción de anulación inmediata.
+                  Registro cronológico con opción de cobro de pendientes o anulación.
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs font-medium text-neutral-500">
@@ -1076,6 +1414,7 @@ export default function DiletooSalesPage() {
                   { id: 'todos', label: 'Todos' },
                   { id: 'efectivo', label: 'Efectivo' },
                   { id: 'nequi', label: 'Nequi' },
+                  { id: 'pendiente', label: `Por cobrar (${pendingTransactions.length})` },
                   { id: 'consumido', label: 'Consumo interno' },
                 ] as { id: HistoryFilter; label: string }[]
               ).map((tab) => (
@@ -1083,7 +1422,7 @@ export default function DiletooSalesPage() {
                   key={tab.id}
                   type="button"
                   onClick={() => setHistoryFilter(tab.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors whitespace-nowrap ${
                     historyFilter === tab.id
                       ? 'bg-neutral-900 text-white border-neutral-900'
                       : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-50'
@@ -1105,17 +1444,25 @@ export default function DiletooSalesPage() {
                 {filteredTransactions.map((tx) => {
                   const isConsumed = tx.method === 'consumido';
                   const isCash = tx.method === 'efectivo';
+                  const isPending = tx.method === 'pendiente';
 
                   return (
                     <div
                       key={tx.id}
-                      className="bg-white border border-neutral-200 rounded-xl p-3.5 flex items-center justify-between gap-3 text-xs shadow-sm"
+                      className={`bg-white border rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-sm ${
+                        isPending ? 'border-amber-200 bg-amber-50/30' : 'border-neutral-200'
+                      }`}
                     >
                       <div className="space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <strong className="font-semibold text-neutral-900 text-sm">
                             {tx.productName}
                           </strong>
+                          {tx.debtorName && (
+                            <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 text-amber-900">
+                              👤 {tx.debtorName}
+                            </span>
+                          )}
                           {tx.pricingMode === 'promo' && (
                             <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-100 text-amber-800">
                               Promo
@@ -1128,7 +1475,14 @@ export default function DiletooSalesPage() {
                           )}
                         </div>
                         <span className="text-[11px] text-neutral-500 font-medium block">
-                          {isConsumed ? 'Consumo interno' : isCash ? 'Efectivo' : 'Nequi'} ·{' '}
+                          {isConsumed
+                            ? 'Consumo interno'
+                            : isPending
+                            ? '⏳ Pendiente por cobrar'
+                            : isCash
+                            ? 'Efectivo'
+                            : 'Nequi'}{' '}
+                          ·{' '}
                           {new Date(tx.timestamp).toLocaleTimeString([], {
                             hour: '2-digit',
                             minute: '2-digit',
@@ -1136,10 +1490,30 @@ export default function DiletooSalesPage() {
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 shrink-0">
                         <span className="font-semibold text-sm text-neutral-900">
                           {isConsumed ? '$ 0' : formatCOP(tx.amount)}
                         </span>
+
+                        {isPending && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleSettlePending(tx.id, 'efectivo')}
+                              className="px-2 py-1 rounded bg-neutral-900 text-white text-[11px] font-medium hover:bg-neutral-800"
+                            >
+                              + Efectivo
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSettlePending(tx.id, 'nequi')}
+                              className="px-2 py-1 rounded bg-white border border-neutral-300 text-neutral-900 text-[11px] font-medium hover:bg-neutral-50"
+                            >
+                              + Nequi
+                            </button>
+                          </div>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => handleUndo(tx.id)}
@@ -1168,166 +1542,109 @@ export default function DiletooSalesPage() {
         </div>
       )}
 
-      {/* MODAL / SHEET DE DETALLE DE PRODUCTO */}
-      {activeModalProduct && (
-        <div
-          id="detail-modal"
-          className="backdrop"
-          onClick={() => setActiveModalProduct(null)}
-        >
+      {/* MODAL PARA ANOTAR "POR COBRAR / FIADO" */}
+      {pendingDraft && (
+        <div className="backdrop" onClick={() => setPendingDraft(null)}>
           <div
             className="sheet"
             role="dialog"
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="sheet-drag" onClick={() => setActiveModalProduct(null)}>
+            <div className="sheet-drag" onClick={() => setPendingDraft(null)}>
               <span></span>
             </div>
 
-            <div className="sheet-media">
-              <div className="sheet-carousel">
-                <div className="sheet-slide">
-                  <img
-                    src={
-                      activeModalProduct.images[activeThumbIdx] || activeModalProduct.image
-                    }
-                    alt={activeModalProduct.name}
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveModalProduct(null)}
-                className="sheet-close-circle"
-                aria-label="Cerrar"
-              >
-                ✕
-              </button>
-            </div>
-
-            {activeModalProduct.images.length > 1 && (
-              <div className="sheet-thumbs">
-                {activeModalProduct.images.map((src, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setActiveThumbIdx(idx)}
-                    className={`thumb-btn ${idx === activeThumbIdx ? 'active' : ''}`}
-                  >
-                    <img src={src} alt={`Miniatura ${idx + 1}`} />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="sheet-body">
-              <div className="sheet-head">
+            <form onSubmit={handleConfirmPendingDraft} className="sheet-body">
+              <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="sheet-cat">Diletoo · {activeModalProduct.storeHint}</p>
-                  <h2 className="sheet-name">{activeModalProduct.name}</h2>
-                </div>
-                <div className="text-right">
-                  <p className="sheet-price">
-                    {formatCOP(
-                      isPromoMode ? activeModalProduct.promoPrice : activeModalProduct.price
-                    )}
+                  <p className="text-xs font-semibold uppercase tracking-wider text-amber-700">
+                    ⏳ Cuenta por Cobrar
                   </p>
-                  {isPromoMode && (
-                    <span className="text-xs text-neutral-400 line-through block">
-                      {formatCOP(activeModalProduct.price)}
-                    </span>
-                  )}
+                  <h2 className="text-lg font-bold text-neutral-900">
+                    {pendingDraft.type === 'single' && pendingDraft.product
+                      ? pendingDraft.product.name
+                      : `Combo 3 × ${formatCOP(PRECIO_COMBO_3)}`}
+                  </h2>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    Se descontará del inventario y quedará pendiente en Caja hasta que te paguen.
+                  </p>
                 </div>
-              </div>
-
-              <div className="sheet-meta-list">
-                <div className="meta-row">
-                  <span>Disponibles</span>
-                  <strong>{stock[activeModalProduct.id] ?? 0} unidades</strong>
-                </div>
-                <div className="meta-row">
-                  <span>Detalle</span>
-                  <strong>{activeModalProduct.colorway}</strong>
-                </div>
-              </div>
-
-              <div className="sheet-note-box">
-                <p>{activeModalProduct.notes}</p>
-              </div>
-
-              {/* Botones dentro del modal */}
-              <div className="space-y-2 pt-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={(stock[activeModalProduct.id] ?? 0) <= 0}
-                    onClick={() => handleRegister(activeModalProduct, 'efectivo')}
-                    className="btn-pay-cash"
-                  >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="shrink-0"
-                      aria-hidden="true"
-                    >
-                      <rect width="20" height="12" x="2" y="6" rx="2" />
-                      <circle cx="12" cy="12" r="2" />
-                      <path d="M6 12h.01M18 12h.01" />
-                    </svg>
-                    <span>Efectivo</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={(stock[activeModalProduct.id] ?? 0) <= 0}
-                    onClick={() => handleRegister(activeModalProduct, 'nequi')}
-                    className="btn-pay-nequi"
-                  >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="shrink-0"
-                      aria-hidden="true"
-                    >
-                      <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
-                      <path d="M12 18h.01" />
-                    </svg>
-                    <span>Nequi</span>
-                  </button>
-                </div>
-
                 <button
                   type="button"
-                  disabled={(stock[activeModalProduct.id] ?? 0) <= 0}
-                  onClick={() => handleRegister(activeModalProduct, 'consumido')}
-                  className="btn-consume-subtle"
+                  onClick={() => setPendingDraft(null)}
+                  className="w-8 h-8 rounded-full bg-neutral-100 text-neutral-600 flex items-center justify-center text-xs"
+                  aria-label="Cerrar"
                 >
-                  Registrar consumo interno
+                  ✕
                 </button>
               </div>
-            </div>
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="debtor-name-input"
+                  className="text-xs font-semibold text-neutral-700 block"
+                >
+                  ¿A nombre de quién lo anotamos?
+                </label>
+                <input
+                  id="debtor-name-input"
+                  type="text"
+                  autoFocus
+                  value={debtorInput}
+                  onChange={(e) => setDebtorInput(e.target.value)}
+                  placeholder="Ej: Carlos, Laura, Oficina..."
+                  className="w-full h-10 px-3 rounded-lg border border-neutral-300 text-sm focus:outline-none focus:border-neutral-900"
+                />
+
+                {recentDebtorNames.length > 0 && (
+                  <div className="pt-1">
+                    <span className="text-[11px] text-neutral-400 block mb-1.5">
+                      Nombres recientes (toca para elegir):
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recentDebtorNames.map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => setDebtorInput(name)}
+                          className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
+                            debtorInput === name
+                              ? 'bg-neutral-900 text-white border-neutral-900'
+                              : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:bg-neutral-100'
+                          }`}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingDraft(null)}
+                  className="h-10 rounded-lg border border-neutral-200 text-neutral-600 text-xs font-medium hover:bg-neutral-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="h-10 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                >
+                  Guardar por cobrar
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
       {/* MODAL PARA ARMAR COMBO 3 x $10.000 */}
       {isComboModalOpen && (
-        <div
-          className="backdrop"
-          onClick={() => setIsComboModalOpen(false)}
-        >
+        <div className="backdrop" onClick={() => setIsComboModalOpen(false)}>
           <div
             className="sheet"
             role="dialog"
@@ -1391,6 +1708,7 @@ export default function DiletooSalesPage() {
                         <img
                           src={product.image}
                           alt={product.name}
+                          draggable={false}
                           className="w-11 h-11 rounded-lg object-cover border border-neutral-200 shrink-0"
                         />
                         <div>
@@ -1454,6 +1772,14 @@ export default function DiletooSalesPage() {
                     <span>Nequi ({formatCOP(PRECIO_COMBO_3)})</span>
                   </button>
                 </div>
+                <button
+                  type="button"
+                  disabled={totalSelectedInCombo !== 3}
+                  onClick={handleOpenPendingCombo}
+                  className="w-full h-9 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-40 disabled:pointer-events-none text-amber-900 text-xs font-semibold transition-colors"
+                >
+                  ⏳ Anotar Combo por cobrar
+                </button>
               </div>
             </div>
           </div>
