@@ -34,7 +34,7 @@ const SELLER_PIN = process.env.NEXT_PUBLIC_SELLER_PIN || '2026';
 export default function DiletooSalesPage() {
   const [mounted, setMounted] = useState(false);
   const [dbConnected, setDbConnected] = useState(false);
-  const [isUnlocked, setIsUnlocked] = useState(true);
+  const [isUnlocked, setIsUnlocked] = useState(false);
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const pendingActionRef = useRef<(() => void) | null>(null);
 
@@ -212,7 +212,7 @@ export default function DiletooSalesPage() {
     if (isUnlocked) {
       setIsUnlocked(false);
       localStorage.setItem(STORAGE_KEY_PIN_UNLOCKED, 'false');
-      triggerToast('🔒 Modo lectura activado (PIN 2026 para editar)');
+      triggerToast('🔒 Modo lectura activado en este dispositivo');
     } else {
       pendingActionRef.current = null;
       setIsPinModalOpen(true);

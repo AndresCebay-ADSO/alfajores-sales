@@ -77,7 +77,7 @@ export function PinModal({
                 setPinInput(e.target.value);
                 if (error) setError(false);
               }}
-              placeholder="PIN (ej. 2026)"
+              placeholder="••••"
               className={`w-full h-11 px-3 rounded-lg border text-center text-lg tracking-widest font-semibold focus:outline-none ${
                 error
                   ? 'border-red-400 bg-red-50 text-red-900'
