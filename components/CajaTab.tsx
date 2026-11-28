@@ -8,7 +8,7 @@ import {
   PRECIO_UNITARIO,
 } from '@/lib/products';
 import { Transaction } from '@/types';
-import { formatCOP } from '@/lib/format';
+import { formatCOP, formatDateTimeCO } from '@/lib/format';
 
 interface ProductStat {
   sold: number;
@@ -21,6 +21,7 @@ interface CajaTabProps {
   totalEfectivo: number;
   totalNequi: number;
   totalRecaudado: number;
+  recaudadoHoy: number;
   totalPendiente: number;
   countEfectivo: number;
   countNequi: number;
@@ -50,6 +51,7 @@ export function CajaTab({
   totalEfectivo,
   totalNequi,
   totalRecaudado,
+  recaudadoHoy,
   totalPendiente,
   countEfectivo,
   countNequi,
@@ -123,8 +125,7 @@ export function CajaTab({
             {formatCOP(totalRecaudado)}
           </span>
           <span className="text-[11px] text-neutral-400 mt-0.5 block">
-            {unidadesVendidas} alfajores salidos
-            {totalPendiente > 0 ? ` (+${formatCOP(totalPendiente)} por cobrar)` : ''}
+            Hoy: {formatCOP(recaudadoHoy)} · {unidadesVendidas} salidos
           </span>
         </div>
       </div>
@@ -154,7 +155,7 @@ export function CajaTab({
               >
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold text-xs">
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold text-xs max-w-[180px] truncate">
                       {tx.debtorName || 'Por cobrar'}
                     </span>
                     <strong className="text-neutral-900 text-sm">
@@ -164,10 +165,7 @@ export function CajaTab({
                   <p className="text-neutral-600 mt-1">
                     {tx.productName} ·{' '}
                     <span className="text-neutral-400">
-                      {new Date(tx.timestamp).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatDateTimeCO(tx.timestamp)}
                     </span>
                   </p>
                 </div>

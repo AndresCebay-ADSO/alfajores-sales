@@ -69,8 +69,9 @@ export function PendingModal({
               id="debtor-name-input"
               type="text"
               autoFocus
+              maxLength={50}
               value={debtorInput}
-              onChange={(e) => onChangeDebtorInput(e.target.value)}
+              onChange={(e) => onChangeDebtorInput(e.target.value.slice(0, 50))}
               placeholder="Ej: Carlos, Laura, Oficina..."
               className="w-full h-10 px-3 rounded-lg border border-neutral-300 text-sm focus:outline-none focus:border-neutral-900"
             />
@@ -85,7 +86,7 @@ export function PendingModal({
                     <button
                       key={name}
                       type="button"
-                      onClick={() => onChangeDebtorInput(name)}
+                      onClick={() => onChangeDebtorInput(name.slice(0, 50))}
                       className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
                         debtorInput === name
                           ? 'bg-neutral-900 text-white border-neutral-900'

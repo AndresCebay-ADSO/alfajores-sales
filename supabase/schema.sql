@@ -7,8 +7,8 @@ CREATE TABLE IF NOT EXISTS public.products (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   category TEXT NOT NULL,
-  stock INT NOT NULL DEFAULT 10,
-  price INT NOT NULL DEFAULT 4000,
+  stock INT NOT NULL DEFAULT 10 CHECK (stock >= 0),
+  price INT NOT NULL DEFAULT 4000 CHECK (price >= 0),
   image_url TEXT NOT NULL,
   notes TEXT,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
@@ -17,12 +17,16 @@ CREATE TABLE IF NOT EXISTS public.products (
 -- 2. Tabla de Transacciones y Ventas (Efectivo / Nequi / Pendiente / Consumo)
 CREATE TABLE IF NOT EXISTS public.transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  product_id TEXT NOT NULL,
+  product_id TEXT NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
   product_name TEXT NOT NULL,
-  amount INT NOT NULL DEFAULT 4000,
+  amount INT NOT NULL DEFAULT 4000 CHECK (amount >= 0),
   method TEXT NOT NULL CHECK (method IN ('efectivo', 'nequi', 'pendiente', 'consumido')),
-  debtor_name TEXT,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+  debtor_name TEXT CHECK (debtor_name IS NULL OR char_length(debtor_name) <= 50),
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
+  CONSTRAINT valid_amount_by_method CHECK (
+    (method = 'consumido' AND amount = 0) OR
+    (method <> 'consumido' AND amount > 0)
+  )
 );
 
 -- 3. Permisos y Row Level Security (acceso para la app POS)

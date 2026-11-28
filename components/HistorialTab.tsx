@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { PaymentMethod, Transaction } from '@/types';
-import { formatCOP } from '@/lib/format';
+import { formatCOP, formatDateTimeCO } from '@/lib/format';
 
 export type HistoryFilter = 'todos' | PaymentMethod;
 
@@ -39,7 +39,7 @@ export function HistorialTab({
         <div>
           <h2 className="text-lg font-bold text-neutral-900">Historial de Movimientos</h2>
           <p className="text-xs text-neutral-500">
-            Registro cronológico con opción de cobro de pendientes o anulación.
+            Registro cronológico con fecha y hora de Colombia.
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs font-medium text-neutral-500">
@@ -93,7 +93,7 @@ export function HistorialTab({
                       {tx.productName}
                     </strong>
                     {tx.debtorName && (
-                      <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 text-amber-900">
+                      <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 text-amber-900 max-w-[180px] truncate">
                         👤 {tx.debtorName}
                       </span>
                     )}
@@ -106,11 +106,7 @@ export function HistorialTab({
                       : isCash
                       ? 'Efectivo'
                       : 'Nequi'}{' '}
-                    ·{' '}
-                    {new Date(tx.timestamp).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                    · {formatDateTimeCO(tx.timestamp)}
                   </span>
                 </div>
 

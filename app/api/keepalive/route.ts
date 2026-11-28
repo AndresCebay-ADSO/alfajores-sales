@@ -8,7 +8,7 @@ export async function GET() {
     return NextResponse.json(
       {
         ok: false,
-        reason: 'Supabase environment variables are not configured yet.',
+        reason: 'Supabase environment variables are not configured.',
         timestamp: new Date().toISOString(),
       },
       { status: 200 }
@@ -16,20 +16,17 @@ export async function GET() {
   }
 
   try {
-    const [{ data: products, error: prodError }, { data: transactions, error: txError }] =
-      await Promise.all([
-        supabase.from('products').select('*').order('id', { ascending: true }),
-        supabase
-          .from('transactions')
-          .select('*')
-          .order('created_at', { ascending: false }),
-      ]);
+    // Consulta ligera solo de conteo para mantener activo el proyecto en Supabase
+    // sin exponer filas, montos ni nombres de deudores públicamente ([H-03]).
+    const { count, error } = await supabase
+      .from('products')
+      .select('id', { count: 'exact', head: true });
 
-    if (prodError || txError) {
+    if (error) {
       return NextResponse.json(
         {
           ok: false,
-          error: (prodError || txError)?.message,
+          error: 'Database ping failed',
           timestamp: new Date().toISOString(),
         },
         { status: 500 }
@@ -38,22 +35,15 @@ export async function GET() {
 
     return NextResponse.json({
       ok: true,
-      message: 'Supabase keep-alive & snapshot completed',
+      message: 'Supabase keep-alive ping completed',
+      activeProducts: count ?? 0,
       timestamp: new Date().toISOString(),
-      counts: {
-        products: products?.length ?? 0,
-        transactions: transactions?.length ?? 0,
-      },
-      snapshot: {
-        products: products ?? [],
-        transactions: transactions ?? [],
-      },
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
       {
         ok: false,
-        error: err instanceof Error ? err.message : 'Unknown error',
+        error: 'Unexpected keep-alive error',
         timestamp: new Date().toISOString(),
       },
       { status: 500 }

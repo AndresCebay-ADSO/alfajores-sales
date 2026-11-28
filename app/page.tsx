@@ -9,7 +9,7 @@ import {
   ProductItem,
 } from '@/lib/products';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
-import { formatCOP } from '@/lib/format';
+import { formatCOP, isTodayInColombia } from '@/lib/format';
 import { PaymentMethod, MainTab, Transaction } from '@/types';
 import { HeaderBar } from '@/components/HeaderBar';
 import { VitrinaTab } from '@/components/VitrinaTab';
@@ -55,7 +55,15 @@ export default function DiletooSalesPage() {
   const [lastTxId, setLastTxId] = useState<string | null>(null);
   const toastTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Sincronización con Supabase
+  const triggerToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMsg(null);
+    }, 4500);
+  }, []);
+
+  // Sincronización con Supabase (sin auto-seeding en cliente [H-12])
   const fetchFromSupabase = useCallback(async () => {
     if (!supabase) return;
     try {
@@ -81,21 +89,9 @@ export default function DiletooSalesPage() {
           {}
         );
         prodData.forEach((row: { id: string; stock: number }) => {
-          nextStock[row.id] = row.stock;
+          nextStock[row.id] = Math.max(0, Number(row.stock ?? 0));
         });
         setStock(nextStock);
-      } else if (prodData && prodData.length === 0) {
-        await supabase.from('products').upsert(
-          PRODUCTS.map((p) => ({
-            id: p.id,
-            name: p.name,
-            category: p.category,
-            stock: p.stockInitial,
-            price: p.price,
-            image_url: p.image,
-            notes: p.notes,
-          }))
-        );
       }
 
       if (txData) {
@@ -103,12 +99,12 @@ export default function DiletooSalesPage() {
           id: String(row.id),
           productId: String(row.product_id),
           productName: String(row.product_name),
-          amount: Number(row.amount ?? 0),
+          amount: Math.max(0, Number(row.amount ?? 0)),
           method: (row.method as PaymentMethod) || 'efectivo',
           timestamp: row.created_at
             ? new Date(String(row.created_at)).getTime()
             : Date.now(),
-          debtorName: row.debtor_name ? String(row.debtor_name) : undefined,
+          debtorName: row.debtor_name ? String(row.debtor_name).slice(0, 50) : undefined,
         }));
         setTransactions(mappedTx);
       }
@@ -173,14 +169,6 @@ export default function DiletooSalesPage() {
     }
   }, [stock, transactions, mounted]);
 
-  const triggerToast = (msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => {
-      setToastMsg(null);
-    }, 4500);
-  };
-
   // Guardia de PIN para proteger modificaciones cuando el candado está bloqueado
   const requireUnlocked = (action: () => void) => {
     if (isUnlocked) {
@@ -214,16 +202,22 @@ export default function DiletooSalesPage() {
     }
   };
 
-  // Helpers para persistir en Supabase sin bloquear la UI
+  // Helpers para persistir en Supabase con verificación explícita de { error } ([H-07], [H-11])
   const persistStockToSupabase = async (productId: string, newStockVal: number) => {
     if (!supabase) return;
     try {
-      await supabase
+      const { error } = await supabase
         .from('products')
-        .update({ stock: newStockVal, updated_at: new Date().toISOString() })
+        .update({ stock: Math.max(0, newStockVal), updated_at: new Date().toISOString() })
         .eq('id', productId);
+
+      if (error) {
+        console.warn('Error updating stock in Supabase:', error.message);
+        triggerToast('⚠️ Error al guardar stock en la nube. Reintentando sincronización...');
+        await fetchFromSupabase();
+      }
     } catch (e) {
-      console.warn('Error updating stock in Supabase:', e);
+      console.warn('Exception updating stock in Supabase:', e);
     }
   };
 
@@ -236,22 +230,17 @@ export default function DiletooSalesPage() {
         product_name: tx.productName,
         amount: tx.amount,
         method: tx.method,
-        debtor_name: tx.debtorName || null,
+        debtor_name: tx.debtorName ? tx.debtorName.slice(0, 50) : null,
         created_at: new Date(tx.timestamp).toISOString(),
       });
 
       if (error) {
-        await supabase.from('transactions').insert({
-          id: tx.id,
-          product_id: tx.productId,
-          product_name: tx.productName,
-          amount: tx.amount,
-          method: tx.method === 'pendiente' ? 'efectivo' : tx.method,
-          created_at: new Date(tx.timestamp).toISOString(),
-        });
+        console.warn('Error inserting transaction in Supabase:', error.message);
+        triggerToast('⚠️ No se pudo guardar la venta en la nube. Verifica tu conexión.');
+        await fetchFromSupabase();
       }
     } catch (e) {
-      console.warn('Error inserting transaction in Supabase:', e);
+      console.warn('Exception inserting transaction in Supabase:', e);
     }
   };
 
@@ -285,6 +274,16 @@ export default function DiletooSalesPage() {
   }, [transactions]);
 
   const totalRecaudado = totalEfectivo + totalNequi;
+
+  const recaudadoHoy = useMemo(() => {
+    return transactions
+      .filter(
+        (t) =>
+          (t.method === 'efectivo' || t.method === 'nequi') &&
+          isTodayInColombia(t.timestamp)
+      )
+      .reduce((sum, t) => sum + t.amount, 0);
+  }, [transactions]);
 
   const unidadesVendidas = useMemo(() => {
     return transactions.filter((t) => t.method !== 'consumido').length;
@@ -362,7 +361,7 @@ export default function DiletooSalesPage() {
     }
 
     const amount = method === 'consumido' ? 0 : product.price;
-    const cleanDebtor = debtorName?.trim() || undefined;
+    const cleanDebtor = debtorName?.trim().slice(0, 50) || undefined;
     const nextStockVal = Math.max(0, available - 1);
 
     const newTx: Transaction = {
@@ -415,7 +414,7 @@ export default function DiletooSalesPage() {
   const handleConfirmPending = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingProduct) return;
-    const cleanName = debtorInput.trim() || 'Por cobrar';
+    const cleanName = debtorInput.trim().slice(0, 50) || 'Por cobrar';
     executeRegister(pendingProduct, 'pendiente', cleanName);
     setPendingProduct(null);
     setDebtorInput('');
@@ -427,12 +426,15 @@ export default function DiletooSalesPage() {
       const targetTx = transactions.find((t) => t.id === txId);
       if (!targetTx) return;
 
+      const settledTimestamp = Date.now();
+
       setTransactions((prev) =>
         prev.map((t) =>
           t.id === txId
             ? {
                 ...t,
                 method: paidMethod,
+                timestamp: settledTimestamp,
               }
             : t
         )
@@ -440,12 +442,22 @@ export default function DiletooSalesPage() {
 
       if (supabase) {
         try {
-          await supabase
+          const { error } = await supabase
             .from('transactions')
-            .update({ method: paidMethod })
+            .update({
+              method: paidMethod,
+              created_at: new Date(settledTimestamp).toISOString(),
+            })
             .eq('id', txId);
+
+          if (error) {
+            console.warn('Error updating settled transaction in Supabase:', error.message);
+            triggerToast('⚠️ No se pudo actualizar el cobro en la nube.');
+            await fetchFromSupabase();
+            return;
+          }
         } catch (e) {
-          console.warn('Error updating settled transaction in Supabase:', e);
+          console.warn('Exception updating settled transaction in Supabase:', e);
         }
       }
 
@@ -471,7 +483,7 @@ export default function DiletooSalesPage() {
     });
   };
 
-  // Deshacer / Anular transacción
+  // Deshacer / Anular transacción (con confirmación cuando se anula desde Historial/Caja [H-10])
   const handleUndo = (txIdToUndo?: string) => {
     requireUnlocked(async () => {
       const idToRevert = txIdToUndo || lastTxId;
@@ -479,6 +491,14 @@ export default function DiletooSalesPage() {
 
       const tx = transactions.find((t) => t.id === idToRevert);
       if (!tx) return;
+
+      if (txIdToUndo) {
+        const debtorLabel = tx.debtorName ? ` (${tx.debtorName})` : '';
+        const confirmed = window.confirm(
+          `¿Anular el registro de "${tx.productName}"${debtorLabel} por ${formatCOP(tx.amount)} y devolver 1 unidad al inventario?`
+        );
+        if (!confirmed) return;
+      }
 
       const nextVal = (stock[tx.productId] || 0) + 1;
       setStock((prev) => ({
@@ -493,17 +513,38 @@ export default function DiletooSalesPage() {
 
       if (supabase) {
         try {
-          await supabase.from('transactions').delete().eq('id', idToRevert);
+          const { error } = await supabase
+            .from('transactions')
+            .delete()
+            .eq('id', idToRevert);
+
+          if (error) {
+            console.warn('Error deleting transaction in Supabase:', error.message);
+            triggerToast('⚠️ No se pudo anular el registro en la nube.');
+            await fetchFromSupabase();
+          }
         } catch (e) {
-          console.warn('Error deleting transaction in Supabase:', e);
+          console.warn('Exception deleting transaction in Supabase:', e);
         }
       }
     });
   };
 
+  // Reiniciar inventario y caja (bloqueado si existen cuentas por cobrar pendientes [H-04])
   const handleResetInitial = () => {
     requireUnlocked(async () => {
-      if (window.confirm('¿Restaurar inventario a 10 unidades por sabor y reiniciar caja?')) {
+      if (pendingTransactions.length > 0) {
+        window.alert(
+          `Tienes ${pendingTransactions.length} cuenta(s) por cobrar pendiente(s) por ${formatCOP(totalPendiente)}. Cóbralas o anúlalas antes de reiniciar la caja para no perder el registro de quién te debe.`
+        );
+        return;
+      }
+
+      if (
+        window.confirm(
+          '¿Restaurar inventario a 10 unidades por sabor y reiniciar la caja desde cero?'
+        )
+      ) {
         const resetMap = PRODUCTS.reduce(
           (acc, p) => ({ ...acc, [p.id]: p.stockInitial }),
           {} as Record<string, number>
@@ -514,7 +555,7 @@ export default function DiletooSalesPage() {
 
         if (supabase) {
           try {
-            await Promise.all([
+            const results = await Promise.all([
               ...PRODUCTS.map((p) =>
                 supabase!
                   .from('products')
@@ -530,6 +571,12 @@ export default function DiletooSalesPage() {
                 .delete()
                 .neq('id', '00000000-0000-0000-0000-000000000000'),
             ]);
+
+            const hasErr = results.some((r) => r.error);
+            if (hasErr) {
+              triggerToast('⚠️ Ocurrió un error al reiniciar en la nube.');
+              await fetchFromSupabase();
+            }
           } catch (e) {
             console.warn('Error resetting Supabase data:', e);
           }
@@ -557,7 +604,7 @@ export default function DiletooSalesPage() {
       `🍪 *Reporte de Ventas Diletoo*\n\n` +
       `💵 Efectivo en caja: ${formatCOP(totalEfectivo)}\n` +
       `📱 Nequi: ${formatCOP(totalNequi)}\n` +
-      `💰 *Total recaudado: ${formatCOP(totalRecaudado)}*\n` +
+      `💰 *Total recaudado: ${formatCOP(totalRecaudado)}* (Hoy: ${formatCOP(recaudadoHoy)})\n` +
       pendingLine +
       `📈 ${estadoInversion}\n\n` +
       `📦 Unidades salidas (ventas/fiados): ${unidadesVendidas}\n` +
@@ -628,6 +675,7 @@ export default function DiletooSalesPage() {
             totalEfectivo={totalEfectivo}
             totalNequi={totalNequi}
             totalRecaudado={totalRecaudado}
+            recaudadoHoy={recaudadoHoy}
             totalPendiente={totalPendiente}
             countEfectivo={countEfectivo}
             countNequi={countNequi}
